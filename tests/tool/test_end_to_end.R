@@ -29,7 +29,7 @@ terra::writeRaster(dtm, dtm_path)
 
 lookup_path <- file.path(work, "species.tsv")
 data.table::fwrite(data.table::data.table(
-  segmentation_source = "FM", species_id = 1:3,
+  species_id = 1:3,
   scientific_name = rep("Fagus sylvatica", 3L),
   common_name = rep("European beech", 3L),
   taxonomy_version = rep("fixture-taxonomy-1", 3L),
@@ -40,6 +40,7 @@ specifications <- c(
   "--instance-attribute", "PredInstance_SAT",
   "--instance-attribute", "PredInstance_FM",
   "--species-attribute", "species_id_FM", "--species-probability-attribute", "species_prob_FM",
+  "--species-names", lookup_path,
   "--score-attribute", "PredScore_FM",
   "--instance-attribute", "PredInstance_ULS"
 )
@@ -62,7 +63,6 @@ run_case <- function(label, mode, csp = FALSE, chunk_size = 300,
   log <- file.path(work, paste0(label, ".log"))
   args <- c(runner, "--input", source, "--output-dir", output,
             specifications,
-            "--species-lookup", lookup_path,
             "--read-chunk-size", as.character(chunk_size),
             if (!is.null(inventory_read_mode)) c("--inventory-read-mode", inventory_read_mode),
             "--dtm-workers", "1", "--dtm-crs-local-ok", "true", "--debug-outputs", "true")

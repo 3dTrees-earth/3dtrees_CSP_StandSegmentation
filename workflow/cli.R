@@ -33,11 +33,16 @@ validate_dimension <- function(value, label) {
 }
 
 # One segmentation: its instance attribute and, optionally, the species and
-# species-probability attributes that go with it (both or neither), its
+# species-probability attributes that go with it (both or neither) and the
+# list that names its species IDs (DetailView by default, a file, or none), its
 # prediction score attribute and its non-tree IDs (default 0).
-segmentation_spec <- function(instance, species = NULL, species_prob = NULL, score = NULL, non_tree_ids = 0) {
+segmentation_spec <- function(instance, species = NULL, species_prob = NULL, score = NULL, non_tree_ids = 0,
+                              species_names = NULL) {
   if (xor(is.null(species), is.null(species_prob))) {
     abort(sprintf("--species-attribute and --species-probability-attribute must be supplied together for %s", instance))
+  }
+  if (!is.null(species_names) && is.null(species)) {
+    abort(sprintf("--species-names needs --species-attribute for %s", instance))
   }
   instance <- validate_dimension(instance, "Instance attribute")
   list(
@@ -46,7 +51,8 @@ segmentation_spec <- function(instance, species = NULL, species_prob = NULL, sco
     species = if (!is.null(species)) validate_dimension(species, "Species attribute"),
     species_prob = if (!is.null(species_prob)) validate_dimension(species_prob, "Species probability attribute"),
     score = if (!is.null(score)) validate_dimension(score, "Score attribute"),
-    non_tree_ids = non_tree_ids
+    non_tree_ids = non_tree_ids,
+    names_list = if (!is.null(species)) (if (is.null(species_names)) "detailview" else species_names)
   )
 }
 
@@ -117,6 +123,9 @@ usage <- function() {
     "                                     (e.g. species_id_FM; optional)",
     "  --species-probability-attribute NAME  Species probability attribute of the preceding",
     "                                     instance attribute (e.g. species_prob_FM; with species)",
+    "  --species-names detailview|none|FILE  Names for the preceding segmentation's species IDs",
+    "                                     (default: detailview, DetailView's 33 classes; FILE: CSV/TSV",
+    "                                     with species_id and scientific_name or species)",
     "  --score-attribute NAME             Prediction score attribute of the preceding instance",
     "                                     attribute (e.g. PredScore_FM; optional)",
     "  --non-tree-ids IDS                 IDs of the preceding instance attribute that are not",
@@ -131,7 +140,6 @@ usage <- function() {
     "  --dtm-lookup bilinear|nearest      Terrain sampling (default: bilinear)",
     "  --dtm-fill-max-distance METRES    Fill NoData under points within this distance (default: 5, 0 disables)",
     "  --dtm-fill-radius CELLS           Optional additional fill cap, 0–16 cells (0 disables fill)",
-    "  --species-lookup TSV               Species names and taxonomy/model versions",
     "  --dtm-resolution METRES            DTM cell size (default: 0.2)",
     "  --read-chunk-size METRES            Spatial DTM/inventory tile size (default: 300)",
     "  --chunk-buffer METRES               DTM chunk buffer (default: 5)",
@@ -201,7 +209,6 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     dtm_lookup = "bilinear",
     dtm_fill_radius = NULL,
     dtm_fill_max_distance = 5,
-    species_lookup = NULL,
     dtm_resolution = 0.2,
     read_chunk_size = 300,
     chunk_buffer = 5,
@@ -270,6 +277,7 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     else if (key == "--instance-attribute") segmentations[[length(segmentations) + 1L]] <- list(instance = value)
     else if (key == "--species-attribute") set_option("species", key, value)
     else if (key == "--species-probability-attribute") set_option("species_prob", key, value)
+    else if (key == "--species-names") set_option("names_list", key, value)
     else if (key == "--score-attribute") set_option("score", key, value)
     else if (key == "--non-tree-ids") set_option("non_tree_ids", key, parse_non_tree_ids(value))
     else if (key == "--inventory-attributes") {
@@ -288,7 +296,6 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     else if (key == "--dtm-lookup") config$dtm_lookup <- value
     else if (key == "--dtm-fill-max-distance") config$dtm_fill_max_distance <- parse_number(value, key, 0)
     else if (key == "--dtm-fill-radius") config$dtm_fill_radius <- parse_number(value, key, 0, 16, TRUE)
-    else if (key == "--species-lookup") config$species_lookup <- value
     else if (key == "--dtm-resolution") config$dtm_resolution <- parse_number(value, key, 0.001)
     else if (key == "--read-chunk-size") config$read_chunk_size <- parse_number(value, key, 1)
     else if (key == "--chunk-buffer") config$chunk_buffer <- parse_number(value, key, 0)
@@ -361,7 +368,8 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
   }
   config$segmentation_specs <- lapply(segmentations, function(value) {
     spec <- segmentation_spec(value$instance, value$species, value$species_prob, value$score,
-                              if (is.null(value$non_tree_ids)) 0 else value$non_tree_ids)
+                              if (is.null(value$non_tree_ids)) 0 else value$non_tree_ids,
+                              value[["names_list"]])
     spec$attributes <- config$inventory_attributes
     spec
   })

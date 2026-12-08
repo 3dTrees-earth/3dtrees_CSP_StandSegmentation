@@ -43,8 +43,7 @@ inventories <- list(SAT = make_inventory("SAT", 20000L, 0), FM = make_inventory(
 # DBH evidence as the forked workers record it: one CSV per table and process.
 evidence_dir <- file.path(work, "stage", ".dbh-evidence")
 dir.create(evidence_dir, recursive = TRUE)
-config <- list(species_lookup = NULL,
-               dbh_evidence_dir = evidence_dir,
+config <- list(dbh_evidence_dir = evidence_dir,
                segmentation_specs = list(list(instance = "PredInstance_SAT", species = "species_id_SAT"),
                                          list(instance = "PredInstance_FM", species = "species_id_FM")))
 trees <- data.table::rbindlist(lapply(inventories, function(inventory)

@@ -57,9 +57,9 @@ stopifnot(summary$dbh_measured_tree_count == 1L,
           is.na(summary$basal_area_m2_per_ha))
 config <- list(
   dtm_lookup = "nearest", dtm_fill_radius = 0L,
-  species_lookup = lookup_path,
   segmentation_specs = list(list(instance = "PredInstance_SAT", source = "SAT",
-                                 species = "species_id_SAT", species_prob = "species_prob_SAT"))
+                                 species = "species_id_SAT", species_prob = "species_prob_SAT",
+                                 names_list = lookup_path))
 )
 exports <- write_outputs(list(SAT = inventory), list(area_m2 = 10000, area_source = "aoi"),
                          stage, config, crs)
@@ -111,3 +111,31 @@ expect_error(validate_inventory_manifest(invalid, stage), "missing an inventory 
 
 unlink(work, recursive = TRUE, force = TRUE)
 cat("output contract tests passed\n")
+
+# Species lists per segmentation: SAT from DetailView (default), FM from its own
+# file with DetailView's column layout, ULS without names.
+default_stage <- tempfile("csp-species-lists-")
+dir.create(default_stage)
+fm_names <- tempfile(fileext = ".csv")
+writeLines(c("species,species_id", "Pinus_sylvestris,0", "Larix_decidua,7"), fm_names)
+per_source <- function(source, ids) {
+  data.table::copy(inventory)[, `:=`(segmentation_source = source, instance_dimension = paste0("PredInstance_", source),
+                                     species_id = ids)]
+}
+lists_config <- config
+lists_config$segmentation_specs <- (list(
+  list(instance = "PredInstance_SAT", source = "SAT", species = "species_id_SAT", names_list = "detailview"),
+  list(instance = "PredInstance_FM", source = "FM", species = "species_id_FM", names_list = fm_names),
+  list(instance = "PredInstance_ULS", source = "ULS", species = "species_id_ULS", names_list = "none")))
+lists <- write_outputs(list(SAT = per_source("SAT", c(0, 255)), FM = per_source("FM", c(0, 7)),
+                            ULS = per_source("ULS", c(0, 7))),
+                       list(area_m2 = 10000, area_source = "aoi"), default_stage, lists_config, crs)
+named <- data.table::rbindlist(lists$inventories, use.names = TRUE, fill = TRUE)[order(segmentation_source, species_id)]
+stopifnot(
+  identical(named[segmentation_source == "SAT", scientific_name], c("Abies alba", NA)),
+  identical(named[segmentation_source == "SAT", taxonomy_version], c("DetailView lookup.csv (33 classes)", NA)),
+  identical(named[segmentation_source == "FM", scientific_name], c("Pinus sylvestris", "Larix decidua")),
+  identical(named[segmentation_source == "FM", taxonomy_version], rep(basename(fm_names), 2L)),
+  all(is.na(named[segmentation_source == "ULS", scientific_name])),
+  nrow(data.table::fread(detailview_species_lookup_path)) == 33L
+)

@@ -81,23 +81,58 @@ with_geographic_coordinates <- function(inventory, crs) {
   result
 }
 
-read_species_lookup <- function(path) {
-  if (is.null(path)) return(NULL)
-  if (!file.exists(path)) abort(sprintf("Species lookup does not exist: %s", path))
-  lookup <- data.table::fread(path)
-  required <- c("segmentation_source", "species_id", "scientific_name", "taxonomy_version", "model_version")
-  missing <- setdiff(required, names(lookup))
-  if (length(missing)) abort(sprintf("Species lookup is missing columns: %s", paste(missing, collapse = ", ")))
-  if (!"common_name" %in% names(lookup)) lookup[, common_name := NA_character_]
-  if (anyDuplicated(lookup[, .(segmentation_source, species_id)])) {
-    abort("Species lookup contains duplicate segmentation_source/species_id pairs")
+# DetailView's own lookup.csv (3dTrees-earth/3dTrees_DetailView src/lookup.csv,
+# identical in v1.0.0 to v1.1.1 and upstream JulFrey/DetailView), copied
+# unchanged. It is the default species list of every segmentation with a
+# species attribute; 255 (no prediction) stays unnamed.
+detailview_species_lookup_path <- file.path(dirname(normalizePath(sys.frame(1)$ofile)), "detailview_species_lookup.csv")
+
+# A species list: species_id plus scientific_name, or DetailView's `species`
+# column with underscores; common_name, taxonomy_version and model_version are
+# optional.
+read_species_names <- function(path, taxonomy_default, model_default) {
+  if (!file.exists(path)) abort(sprintf("Species list does not exist: %s", path))
+  names_table <- data.table::fread(path)
+  if (!"scientific_name" %in% names(names_table) && "species" %in% names(names_table)) {
+    names_table[, scientific_name := gsub("_", " ", species, fixed = TRUE)]
   }
-  for (column in c("scientific_name", "taxonomy_version", "model_version")) {
-    if (anyNA(lookup[[column]]) || any(!nzchar(trimws(lookup[[column]])))) {
-      abort(sprintf("Species lookup %s must be populated", column))
+  missing <- setdiff(c("species_id", "scientific_name"), names(names_table))
+  if (length(missing)) abort(sprintf("Species list %s is missing columns: %s", basename(path), paste(missing, collapse = ", ")))
+  if (!is.numeric(names_table$species_id) || anyNA(names_table$species_id)) {
+    abort(sprintf("Species list %s needs numeric species_id values", basename(path)))
+  }
+  if (anyDuplicated(names_table$species_id)) abort(sprintf("Species list %s repeats a species_id", basename(path)))
+  if (anyNA(names_table$scientific_name) || any(!nzchar(trimws(names_table$scientific_name)))) {
+    abort(sprintf("Species list %s needs a scientific_name for every species_id", basename(path)))
+  }
+  for (column in c("common_name", "taxonomy_version", "model_version")) {
+    value <- if (column %in% names(names_table)) as.character(names_table[[column]]) else NA_character_
+    data.table::set(names_table, j = column, value = value)
+  }
+  names_table[is.na(taxonomy_version) | !nzchar(taxonomy_version), taxonomy_version := taxonomy_default]
+  names_table[is.na(model_version) | !nzchar(model_version), model_version := model_default]
+  names_table[, .(species_id = as.numeric(species_id), scientific_name = as.character(scientific_name),
+                  taxonomy_version = as.character(taxonomy_version), model_version = as.character(model_version),
+                  common_name = as.character(common_name))]
+}
+
+# One species list per segmentation: DetailView's (default), a supplied file,
+# or none.
+species_lookup <- function(specs) {
+  tables <- lapply(specs, function(spec) {
+    names_source <- if (is.null(spec[["names_list"]])) "detailview" else spec[["names_list"]]
+    if (is.null(spec$species) || identical(names_source, "none")) return(NULL)
+    table <- if (identical(names_source, "detailview")) {
+      read_species_names(detailview_species_lookup_path, "DetailView lookup.csv (33 classes)", "DetailView")
+    } else {
+      read_species_names(names_source, basename(names_source), NA_character_)
     }
-  }
-  lookup[, c(required, "common_name"), with = FALSE]
+    table[, segmentation_source := if (is.null(spec$source)) sub("^PredInstance_", "", spec$instance) else spec$source]
+  })
+  lookup <- data.table::rbindlist(tables, use.names = TRUE)
+  if (!nrow(lookup)) return(NULL)
+  data.table::setcolorder(lookup, "segmentation_source")
+  lookup[]
 }
 
 attach_species_metadata <- function(inventory, lookup) {
@@ -127,7 +162,7 @@ evidence_columns <- c("dbh_fits", "dbh_slices", "crown_hull")
 # reads only for an opened tree. stand_summary.csv holds one row per
 # segmentation and the CRS of every coordinate.
 write_outputs <- function(inventories, area, stage_dir, config, crs) {
-  lookup <- read_species_lookup(config$species_lookup)
+  lookup <- species_lookup(config$segmentation_specs)
   inventories <- lapply(inventories, function(inventory) {
     attach_species_metadata(with_geographic_coordinates(inventory, crs), lookup)
   })

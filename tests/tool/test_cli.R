@@ -308,3 +308,14 @@ write_geotiff(dtm_3d, dtm_path)
 stopifnot(identical(sf::st_crs(terra::crs(terra::rast(dtm_path)))$epsg, 32616L), !file.exists(paste0(dtm_path, ".aux.xml")))
 cat("3D CRS DTM test passed\n")
 
+
+named <- parse_cli_args(c("--input", "in.laz", "--output-dir", "out",
+                          "--instance-attribute", "PredInstance_FM", "--species-attribute", "species_id_FM",
+                          "--species-probability-attribute", "species_prob_FM", "--species-names", "fm.csv",
+                          "--instance-attribute", "PredInstance_SAT", "--species-attribute", "species_id_SAT",
+                          "--species-probability-attribute", "species_prob_SAT",
+                          "--instance-attribute", "PredInstance_ULS"))$segmentation_specs
+stopifnot(identical(named[[1L]]$names_list, "fm.csv"), identical(named[[2L]]$names_list, "detailview"),
+          is.null(named[[3L]]$names_list))
+expect_error(parse_cli_args(c("--input", "in.laz", "--output-dir", "out", "--instance-attribute", "PredInstance_FM",
+                              "--species-names", "none")), "needs --species-attribute")

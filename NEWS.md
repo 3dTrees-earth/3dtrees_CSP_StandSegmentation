@@ -1,3 +1,15 @@
+# CspStandSegmentation 1.0.0 (3Dtrees fork), third re-release
+
+- Each segmentation names its species IDs with its own list:
+  `--species-names detailview|none|FILE` after its `--instance-attribute`.
+  The default is DetailView's `lookup.csv` (33 classes, bundled unchanged as
+  `workflow/detailview_species_lookup.csv`), so inventories with a species
+  attribute now carry `scientific_name`, `taxonomy_version`
+  (`DetailView lookup.csv (33 classes)`) and `model_version` (`DetailView`);
+  ID 255 stays unnamed. A FILE needs `species_id` and `scientific_name` (or
+  DetailView's `species`). The global `--species-lookup` keyed by
+  `segmentation_source` is removed.
+
 # CspStandSegmentation 1.0.0 (3Dtrees fork), second re-release
 
 - Inventory accepts unlabelled local coordinates with metre units assumed and

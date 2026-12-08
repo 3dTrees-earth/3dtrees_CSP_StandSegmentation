@@ -29,8 +29,8 @@ prepare_owned_reader <- function(files, bounds, config, work_dir, stage_dir) {
     partition_write_seconds = 0, xy_spool_bytes = 0, spatial_bucket_bytes = 0,
     inventory_memory_strategy = "owned_copc_pipe_complete_instances",
     inventory_seed_policy = "instance_identity_v1"))
-  measure <- function(dtm, aoi) {
-    inventories <- inventory_from_owned_windows(stream, dtm, config, aoi, bounds$crs)
+  measure <- function(dtm) {
+    inventories <- inventory_from_owned_windows(stream, dtm, config)
     audits <- attr(inventories, "copc_audits")
     owned <- list(
       core_size_m = config$inventory_core_size, initial_buffer_m = config$inventory_buffer,
@@ -74,8 +74,8 @@ prepare_partition_reader <- function(files, bounds, config, work_dir, stage_dir)
     inventory_partitions = config$inventory_partitions,
     inventory_memory_strategy = "batched_dtm_ordered_instances_and_streaming_large_summaries",
     inventory_seed_policy = if (config$inventory_workers > 1L) "base_seed_plus_partition_index" else "sequential_stream"))
-  measure <- function(dtm, aoi) {
-    list(inventories = inventory_from_partitions(stream, dtm, config, aoi, bounds$crs), metadata = list())
+  measure <- function(dtm) {
+    list(inventories = inventory_from_partitions(stream, dtm, config), metadata = list())
   }
   list(point_count = stream$point_count, hull = stream$hull, metadata = metadata, measure = measure)
 }

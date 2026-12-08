@@ -68,7 +68,7 @@ record_evidence(config, "crown_hulls", trees[, .(
 )])
 
 stage <- file.path(work, "stage")
-exports <- write_outputs(inventories, list(area_m2 = 10000, area_source = "aoi"), stage, config, crs)
+exports <- write_outputs(inventories, list(area_m2 = 10000, area_source = "point_cloud_convex_hull"), stage, config, crs)
 stopifnot(setequal(list.files(stage, recursive = TRUE, all.files = TRUE),
                    c("inventory.csv", "inventory.parquet", "stand_summary.csv")),
           !dir.exists(evidence_dir))
@@ -113,7 +113,7 @@ stopifnot(identical(artifacts, c("inventory.csv", "inventory.parquet", "stand_su
 # --dbh-evidence false: the same columns, empty.
 plain_stage <- file.path(work, "plain")
 dir.create(plain_stage)
-plain <- write_outputs(inventories, list(area_m2 = 10000, area_source = "aoi"), plain_stage,
+plain <- write_outputs(inventories, list(area_m2 = 10000, area_source = "point_cloud_convex_hull"), plain_stage,
                        modifyList(config, list(dbh_evidence_dir = NULL)), crs)
 stopifnot(identical(names(plain$tables$inventory), names(table)),
           all(is.na(plain$tables$inventory$dbh_fits)), all(is.na(plain$tables$inventory$crown_hull)))

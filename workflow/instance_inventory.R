@@ -66,13 +66,6 @@ score_values <- function(counts) {
   sprintf("[%s]", paste(sprintf('{"score":%s,"point_count":%.0f}', names(counts), counts), collapse = ","))
 }
 
-filter_inventory_to_aoi <- function(inventory, aoi, crs) {
-  if (is.null(aoi) || !nrow(inventory)) return(inventory)
-  points <- sf::st_as_sf(inventory, coords = c("x", "y"), crs = if (local_inventory_crs(crs)) sf::NA_crs_ else crs,
-                         remove = FALSE)
-  inventory[lengths(sf::st_intersects(points, aoi)) > 0L, ]
-}
-
 # One upstream forest_inventory() call; returns one row per tree or NULL.
 # Upstream simplifies a one-tree result to an 8x1 frame keyed by row names.
 # With DBH evidence on, the slice circles ride along as attribute "dbh_slices".
@@ -371,7 +364,7 @@ tree_scores <- function(tree) {
   score_values(stats::setNames(tree$scores$n, as.character(tree$scores$value)))
 }
 
-finish_tree <- function(tree, id, spec, config, aoi, crs) {
+finish_tree <- function(tree, id, spec, config) {
   grid <- tree_grid(tree, config$metrics_grid)
   data.table::set(grid, j = spec$instance, value = as.numeric(id))
   config$non_tree_ids <- spec$non_tree_ids
@@ -382,7 +375,7 @@ finish_tree <- function(tree, id, spec, config, aoi, crs) {
   }
   if (!is.null(spec$score)) row[, pred_score_values := tree_scores(tree)]
   data.table::setcolorder(row, intersect(inventory_columns, names(row)))
-  filter_inventory_to_aoi(row, aoi, crs)
+  row
 }
 
 # Rows of one segmentation, sorted by instance and labelled with it.
@@ -395,13 +388,13 @@ inventory_table <- function(rows, spec) {
 }
 
 # Inventory of trees whose points are all in memory (the CSP path and tests).
-inventory_from_points <- function(points, spec, config, aoi, crs, dtm = NULL, fill = NULL) {
+inventory_from_points <- function(points, spec, config, dtm = NULL, fill = NULL) {
   instance <- spec$instance
   points <- points[is.finite(get(instance)) & get(instance) >= 0 & !(get(instance) %in% spec$non_tree_ids)]
   if (!nrow(points)) abort(sprintf("No valid instances remain for requested dimension %s", instance))
   rows <- lapply(split(points, by = instance), function(tree) {
     finish_tree(add_tree_points(new_tree(tree_frame(config, dtm, fill)), tree, spec, config),
-                tree[[instance]][[1L]], spec, config, aoi, crs)
+                tree[[instance]][[1L]], spec, config)
   })
   inventory_table(rows, spec)
 }

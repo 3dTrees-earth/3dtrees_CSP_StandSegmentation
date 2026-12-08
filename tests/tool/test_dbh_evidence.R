@@ -32,14 +32,14 @@ normalized <- normalize_inventory_points(data.table::copy(points), dtm)
 crs <- sf::st_crs(32632)
 
 set.seed(7)
-plain <- inventory_from_points(data.table::copy(normalized), spec, config, NULL, crs)
+plain <- inventory_from_points(data.table::copy(normalized), spec, config)
 
 stage <- tempfile("dbh-evidence-")
 dir.create(stage)
 with_evidence <- modifyList(config, list(dbh_evidence_dir = file.path(stage, ".dbh-evidence")))
 dir.create(with_evidence$dbh_evidence_dir)
 set.seed(7)
-recorded <- inventory_from_points(data.table::copy(normalized), spec, with_evidence, NULL, crs)
+recorded <- inventory_from_points(data.table::copy(normalized), spec, with_evidence)
 stopifnot(identical(plain, recorded))
 
 evidence <- tree_evidence(with_evidence, recorded)

@@ -268,25 +268,6 @@ same_horizontal_crs <- function(source_crs, target_crs, bounds, tolerance_m = 0.
     max(abs(transformed - xy)) <= tolerance_m
 }
 
-read_aoi <- function(path, las_crs) {
-  if (is.null(path)) return(NULL)
-  if (!file.exists(path)) abort(sprintf("AOI JSON does not exist: %s", path))
-  aoi <- suppressWarnings(sf::st_read(path, quiet = TRUE))
-  if (!nrow(aoi)) abort("AOI JSON contains no features")
-  types <- unique(as.character(sf::st_geometry_type(aoi)))
-  if (!all(types %in% c("POLYGON", "MULTIPOLYGON"))) {
-    abort("AOI JSON must contain only Polygon or MultiPolygon geometries")
-  }
-  # AOI coordinates are defined by the CLI contract to already be in the
-  # point-cloud CRS. GeoJSON readers otherwise label them as WGS84 even when
-  # they contain projected native coordinates, so assign rather than transform.
-  sf::st_crs(aoi) <- if (local_inventory_crs(las_crs)) sf::NA_crs_ else las_crs
-  aoi <- sf::st_make_valid(aoi)
-  union <- sf::st_union(sf::st_geometry(aoi))
-  if (length(union) != 1L || sf::st_is_empty(union)) abort("AOI geometry is empty after normalization")
-  union
-}
-
 # Convex hull vertices of everything seen so far; readers build the stand
 # outline batch by batch from it.
 update_streaming_hull <- function(hull, x, y) {
@@ -306,11 +287,7 @@ polygon_area <- function(x, y) {
   0.5 * abs(sum(xx * c(yy[-1L], yy[1L]) - yy * c(xx[-1L], xx[1L])))
 }
 
-determine_area <- function(las, aoi) {
-  if (!is.null(aoi)) {
-    area <- as.numeric(sf::st_area(aoi))
-    return(list(area_m2 = area, area_source = "aoi"))
-  }
+determine_area <- function(las) {
   list(
     area_m2 = polygon_area(las@data$X, las@data$Y),
     area_source = "point_cloud_convex_hull"
@@ -481,12 +458,6 @@ horizontal_wkt <- function(wkt) {
 write_geotiff <- function(raster, path, ...) {
   terra::crs(raster) <- horizontal_wkt(terra::crs(raster))
   terra::writeRaster(raster, path, overwrite = TRUE, gdal = "COMPRESS=DEFLATE", ...)
-}
-
-write_aoi_dtm <- function(dtm, aoi, path, local) {
-  polygon <- terra::vect(aoi)
-  if (local) terra::crs(polygon) <- terra::crs(dtm)
-  write_geotiff(terra::mask(terra::crop(dtm, polygon), polygon), path)
 }
 
 # The CSP cloud is the whole input, every dimension kept, plus PredInstance_CSP.
@@ -816,8 +787,7 @@ run_tool <- function(config) {
   input_dimensions_dropped <- attr(original_las, "dropped_dimensions")
   validate_specs(original_las, config$segmentation_specs)
   las_crs <- source_crs
-  aoi <- read_aoi(config$aoi_json, las_crs)
-  area <- determine_area(original_las, aoi)
+  area <- determine_area(original_las)
 
   dtm_result <- if (is.null(config$dtm)) {
     generated <- make_dtm(original_las, config$dtm_resolution)
@@ -837,9 +807,6 @@ run_tool <- function(config) {
       ),
       stage_dir, config$dtm_crs_local_ok
     )
-  }
-  if (!is.null(aoi)) {
-    write_aoi_dtm(dtm_result$dtm, aoi, file.path(stage_dir, "dtm_aoi.tif"), local_inventory_crs(las_crs))
   }
   normalized <- if (is.null(dtm_result$las)) original_las else dtm_result$las
   rm(original_las)
@@ -864,7 +831,7 @@ run_tool <- function(config) {
   validate_specs(inventory_las, specs)
   inventories <- list()
   for (spec in specs) {
-    result <- inventory_from_points(inventory_las@data, spec, config, aoi, las_crs, dtm_result$dtm, fill)
+    result <- inventory_from_points(inventory_las@data, spec, config, dtm_result$dtm, fill)
     slug <- gsub("[^A-Za-z0-9_]+", "_", spec$source)
     inventories[[slug]] <- result
   }

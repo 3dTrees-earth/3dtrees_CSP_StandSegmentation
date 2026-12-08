@@ -170,7 +170,7 @@ collect_partition_trees <- function(path, columns, dtm, spec, config,
   trees
 }
 
-inventory_from_partitions <- function(stream, dtm, config, aoi, crs) {
+inventory_from_partitions <- function(stream, dtm, config) {
   inventories <- fills <- list()
   for (slug in names(stream$layouts)) {
     layout <- stream$layouts[[slug]]
@@ -190,7 +190,7 @@ inventory_from_partitions <- function(stream, dtm, config, aoi, crs) {
       fill <- new_terrain_fill(local_dtm, config)
       trees <- collect_partition_trees(path, layout$columns, local_dtm, layout$spec, config, fill = fill)
       rows <- lapply(names(trees), function(key) {
-        finish_tree(trees[[key]], as.numeric(key), layout$spec, config, aoi, crs)
+        finish_tree(trees[[key]], as.numeric(key), layout$spec, config)
       })
       list(inventory = data.table::rbindlist(rows, use.names = TRUE, fill = TRUE),
            terrain_fills = terrain_fill_distances(fill))
@@ -210,7 +210,7 @@ inventory_from_partitions <- function(stream, dtm, config, aoi, crs) {
     }
     fills[[slug]] <- merge_terrain_fills(lapply(partials, `[[`, "terrain_fills"))
     inventory <- inventory_table(lapply(partials, `[[`, "inventory"), layout$spec)
-    if (!nrow(inventory) && is.null(aoi)) abort(sprintf("No valid inventory partitions for %s", layout$spec$instance))
+    if (!nrow(inventory)) abort(sprintf("No valid inventory partitions for %s", layout$spec$instance))
     inventories[[slug]] <- inventory
   }
   attr(inventories, "terrain_fills") <- merge_terrain_fills(fills)

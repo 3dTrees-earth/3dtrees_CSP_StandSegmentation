@@ -47,7 +47,7 @@ index_owned_inventory <- function(files, specs, config, work_dir) {
        work_dir = work_dir)
 }
 
-read_owned_window <- function(stream, layout, plan, window_index, dtm, config, aoi, crs,
+read_owned_window <- function(stream, layout, plan, window_index, dtm, config,
                               connection = NULL, audit_path = NULL) {
   spec <- layout$spec
   columns <- layout$columns
@@ -99,7 +99,7 @@ read_owned_window <- function(stream, layout, plan, window_index, dtm, config, a
   results <- lapply(ids[order(-expected[ids])], function(key) {
     tree <- trees[[key]]
     trees[[key]] <<- NULL
-    finish_tree(tree, as.numeric(key), spec, config, aoi, crs)
+    finish_tree(tree, as.numeric(key), spec, config)
   })
   audit$r_observed_counts <- as.list(unname(observed))
   audit$r_peak_rss_kb <- process_peak_rss_kb()
@@ -147,11 +147,11 @@ check_owned_worker <- function(result, worker) {
   }
 }
 
-read_parallel_owned_window <- function(stream, layout, plan, window_index, dtm_path, config, aoi, crs) {
+read_parallel_owned_window <- function(stream, layout, plan, window_index, dtm_path, config) {
   groups <- owned_worker_groups(plan, config$inventory_workers)
   if (length(groups) == 1L) {
     dtm <- terra::rast(dtm_path, guessCRS = FALSE)
-    result <- read_owned_window(stream, layout, plan, window_index, dtm, config, aoi, crs)
+    result <- read_owned_window(stream, layout, plan, window_index, dtm, config)
     result$audit$worker_count <- 1L
     return(result)
   }
@@ -187,7 +187,7 @@ read_parallel_owned_window <- function(stream, layout, plan, window_index, dtm_p
       # buffered file connection uses fread to fill readBin's requested batch.
       connection <- file(paths[[i]], open = "rb", raw = TRUE)
       result <- read_owned_window(stream, layout, groups[[i]], window_index,
-                                  terra::rast(dtm_path, guessCRS = FALSE), config, aoi, crs,
+                                  terra::rast(dtm_path, guessCRS = FALSE), config,
                                   connection = connection, audit_path = audit_path)
       hand_back_core(config$core_tokens)
       result
@@ -284,7 +284,7 @@ owned_window_tasks <- function(stream, config) {
   tasks[order(-vapply(tasks, `[[`, numeric(1), "bytes"))]
 }
 
-run_owned_window <- function(task, stream, dtm_path, config, aoi, crs, workers) {
+run_owned_window <- function(task, stream, dtm_path, config, workers) {
   lidR::set_lidr_threads(1L)
   data.table::setDTthreads(1L)
   config$inventory_workers <- workers
@@ -292,12 +292,12 @@ run_owned_window <- function(task, stream, dtm_path, config, aoi, crs, workers) 
   message(sprintf("CSP workflow: owned %s window %d/%d (%d complete IDs, %d workers)",
                   task$slug, task$index, task$total, length(task$window$ids), workers))
   result <- read_parallel_owned_window(stream, stream$layouts[[task$slug]], task$window, task$index,
-                                       dtm_path, config, aoi, crs)
+                                       dtm_path, config)
   gc(FALSE)
   result
 }
 
-inventory_from_owned_windows <- function(stream, dtm, config, aoi, crs) {
+inventory_from_owned_windows <- function(stream, dtm, config) {
   dtm_path <- terra::sources(dtm)
   if (length(dtm_path) != 1L || !file.exists(dtm_path)) abort("Owned inventory requires a file-backed DTM")
   tasks <- owned_window_tasks(stream, config)
@@ -329,9 +329,9 @@ inventory_from_owned_windows <- function(stream, dtm, config, aoi, crs) {
       fits <- if (alone) !length(running) else used_slots + workers <= slots && used_bytes + task$bytes <= budget
       if (fits) {
         if (alone) {
-          results[[next_task]] <- run_owned_window(task, stream, dtm_path, config, aoi, crs, workers)
+          results[[next_task]] <- run_owned_window(task, stream, dtm_path, config, workers)
         } else {
-          job <- parallel::mcparallel(run_owned_window(task, stream, dtm_path, config, aoi, crs, workers),
+          job <- parallel::mcparallel(run_owned_window(task, stream, dtm_path, config, workers),
                                       mc.set.seed = FALSE)
           running[[length(running) + 1L]] <- list(job = job, task = next_task, bytes = task$bytes, workers = workers)
         }
@@ -348,7 +348,7 @@ inventory_from_owned_windows <- function(stream, dtm, config, aoi, crs) {
     mine <- results[vapply(tasks, function(task) identical(task$slug, slug), logical(1))]
     inventory <- data.table::rbindlist(lapply(mine, `[[`, "inventory"), use.names = TRUE, fill = TRUE)
     if (anyDuplicated(inventory$instance_id)) abort("An owned instance was measured more than once")
-    if (is.null(aoi) && nrow(inventory) != length(indexed$instances)) abort("Missing complete instance outputs")
+    if (nrow(inventory) != length(indexed$instances)) abort("Missing complete instance outputs")
     data.table::setorder(inventory, instance_id)
     attr(inventory, "segmentation_source") <- layout$spec$source
     attr(inventory, "instance_dimension") <- layout$spec$instance

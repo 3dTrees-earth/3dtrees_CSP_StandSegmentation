@@ -51,7 +51,7 @@ inventory <- data.table::data.table(
   dbh_quality_code = c(4L, 9L), dbh_quality_label = c("spline_fit", "dbh_unavailable")
 )
 summary <- stand_summary_for_inventory(inventory,
-                                       list(area_m2 = 10000, area_source = "aoi"))
+                                       list(area_m2 = 10000, area_source = "point_cloud_convex_hull"))
 stopifnot(summary$dbh_measured_tree_count == 1L,
           summary$dbh_coverage_fraction == 0.5,
           is.na(summary$basal_area_m2_per_ha))
@@ -61,7 +61,7 @@ config <- list(
                                  species = "species_id_SAT", species_prob = "species_prob_SAT",
                                  names_list = lookup_path))
 )
-exports <- write_outputs(list(SAT = inventory), list(area_m2 = 10000, area_source = "aoi"),
+exports <- write_outputs(list(SAT = inventory), list(area_m2 = 10000, area_source = "point_cloud_convex_hull"),
                          stage, config, crs)
 csv <- utils::read.csv(file.path(stage, "inventory.csv"))
 stopifnot(
@@ -129,7 +129,7 @@ lists_config$segmentation_specs <- (list(
   list(instance = "PredInstance_ULS", source = "ULS", species = "species_id_ULS", names_list = "none")))
 lists <- write_outputs(list(SAT = per_source("SAT", c(0, 255)), FM = per_source("FM", c(0, 7)),
                             ULS = per_source("ULS", c(0, 7))),
-                       list(area_m2 = 10000, area_source = "aoi"), default_stage, lists_config, crs)
+                       list(area_m2 = 10000, area_source = "point_cloud_convex_hull"), default_stage, lists_config, crs)
 named <- data.table::rbindlist(lists$inventories, use.names = TRUE, fill = TRUE)[order(segmentation_source, species_id)]
 stopifnot(
   identical(named[segmentation_source == "SAT", scientific_name], c("Abies alba", NA)),

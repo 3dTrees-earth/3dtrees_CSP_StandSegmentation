@@ -129,20 +129,17 @@ standin_dtm <- dtm
 terra::crs(standin_dtm) <- paste(readLines(wkt_path), collapse = "\n")
 standin_dtm_path <- file.path(work, "standin.tif")
 terra::writeRaster(standin_dtm, standin_dtm_path)
-aoi_path <- file.path(work, "aoi.geojson")
-writeLines('{"type":"Polygon","coordinates":[[[1,1],[11,1],[11,11],[1,11],[1,1]]]}', aoi_path)
 for (case in c("empty", "standin-wkt")) {
-  aoi_output <- file.path(work, paste0(case, "-aoi"))
+  supplied_output <- file.path(work, paste0(case, "-standin-dtm"))
   withCallingHandlers(
-    run_tool(local_config(case, aoi_output, "--dtm", standin_dtm_path, "--aoi-json", aoi_path)),
+    run_tool(local_config(case, supplied_output, "--dtm", standin_dtm_path)),
     warning = function(warning) {
       if (grepl("CRS do not match", conditionMessage(warning), fixed = TRUE)) stop(warning)
     }
   )
-  cropped <- terra::rast(file.path(aoi_output, "dtm_aoi.tif"), guessCRS = FALSE)
-  summary <- utils::read.csv(file.path(aoi_output, "stand_summary.csv"))
-  stopifnot(nrow(cropped) == 10L, ncol(cropped) == 10L,
-            identical(summary$area_source, "aoi"),
+  summary <- utils::read.csv(file.path(supplied_output, "stand_summary.csv"))
+  stopifnot(!file.exists(file.path(supplied_output, "dtm_aoi.tif")),
+            identical(summary$area_source, "point_cloud_convex_hull"),
             identical(summary$crs, if (case == "empty") "local (assumed metres)" else "local (EPSG:4978 stand-in)"))
 }
 

@@ -50,7 +50,7 @@ fm_points <- data.table::data.table(
 fm_partition <- file.path(work, "fm.bin")
 append_partition(fm_partition, fm_points)
 fm_trees <- collect_partition_trees(fm_partition, fm_columns, dtm, fm_spec, test_config, batch_points = 2L)
-row <- finish_tree(fm_trees[["1"]], 1, fm_spec, test_config, NULL, NULL)
+row <- finish_tree(fm_trees[["1"]], 1, fm_spec, test_config)
 stopifnot(row$point_count == 2, row$x == 2, row$y == 2,
           row$z == 3.5, row$height_m == 1,  # mean stem-band Zref, extent
           row$species_id == 7,
@@ -115,5 +115,5 @@ cat("partition inventory test passed\n")
 
 # Without a score attribute there is no score column; non-tree IDs are per segmentation.
 unscored <- normalize_inventory_points(data.table::copy(fm_points), dtm)
-rows <- inventory_from_points(unscored, modifyList(fm_spec, list(score = NULL, non_tree_ids = 2)), test_config, NULL, NULL)
+rows <- inventory_from_points(unscored, modifyList(fm_spec, list(score = NULL, non_tree_ids = 2)), test_config)
 stopifnot(!"pred_score_values" %in% names(rows), identical(rows$instance_id, 1))

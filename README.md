@@ -83,7 +83,7 @@ trees with FM species:
 the inventory omits species columns. Run `Rscript exec/run.R --help` for all controls.
 
 Common controls are the merged COPC or LAS/LAZ input, repeatable segmentation specs with their species, score and non-tree IDs,
-optional CSP and seed source, optional native-CRS AOI GeoJSON, an optional DTM,
+optional CSP and seed source, an optional DTM,
 DTM resolution (default 0.2 m when generated), and random seed.
 ### Coordinate reference and terrain
 
@@ -120,7 +120,7 @@ point cloud, where the flag has no effect.
 
 A matching supplied DTM is copied to `dtm_full.tif`. Without `--dtm`, the tool
 generates a DEFLATE-compressed GeoTIFF and gives the band the stable name
-`dtm`. The full DTM and any `dtm_aoi.tif` retain their original elevations and
+`dtm`. The full DTM retains its original elevations and
 NoData.
 
 - `--dtm-lookup bilinear|nearest` defaults to `bilinear`: each point's ground
@@ -160,7 +160,7 @@ per tree, with the DBH runs, slices and crown hull embedded as JSON),
 | --- | --- | --- |
 | `inventory.csv`, `inventory.parquet` | tree and segmentation | always |
 | `stand_summary.csv` | segmentation (instance dimension) | always |
-| `dtm_full.tif`, `dtm_aoi.tif` | DTM (supplied or generated) | always; AOI raster only with `--aoi-json` |
+| `dtm_full.tif` | DTM (supplied or generated) | always |
 | `segmented_csp.laz` | point (every input dimension plus `PredInstance_CSP`) | only with `--enable-csp true` |
 | `effective_seeds.tsv` | CSP seed | only with `--enable-csp true --debug-outputs true`; the seeds are also in the inventory |
 | `manifest.json` | artifact keys and formats, fields and units, coordinate reference, segmentations, DTM | only with `--debug-outputs true` |
@@ -233,7 +233,7 @@ Upstream applies the growth and minimum-radius rules from the second slice on, s
 #### Stand summary (`stand_summary.csv`)
 
 One row per segmentation: `segmentation_source`, `instance_dimension`,
-`area_source` (`aoi` or `point_cloud_convex_hull`), `area_m2` (m²),
+`area_source` (`point_cloud_convex_hull`), `area_m2` (m²),
 `tree_count`, `dbh_measured_tree_count`, `dbh_coverage_fraction`,
 `trees_per_ha` (trees/ha), `basal_area_m2_per_ha` (m²/ha; null unless every
 tree has a DBH), `mean_dbh_m`, `median_dbh_m`, `dbh_p05_m`, `dbh_p25_m`,

@@ -20,23 +20,15 @@ run_chunked_inventory <- function(config, files, stage_dir, output_parent, start
     if (length(missing)) abort(sprintf("Requested dimensions are missing for %s: %s", spec$instance, paste(missing, collapse = ", ")))
   }
   las_crs <- bounds$crs
-  aoi <- read_aoi(config$aoi_json, las_crs)
   message("CSP workflow: preparing DTM")
   dtm_started <- Sys.time()
   dtm_result <- make_inventory_dtm(files, bounds, config, work_dir, stage_dir)
-  if (!is.null(aoi)) {
-    write_aoi_dtm(dtm_result$dtm, aoi, file.path(stage_dir, "dtm_aoi.tif"), local_inventory_crs(las_crs))
-  }
   dtm_elapsed_seconds <- as.numeric(difftime(Sys.time(), dtm_started, units = "secs"))
   message(sprintf("CSP workflow: DTM ready in %.1f s; preparing inventory reader", dtm_elapsed_seconds))
   prepared <- prepare_inventory_reader(files, bounds, config, work_dir, stage_dir)
-  area <- if (!is.null(aoi)) {
-    list(area_m2 = as.numeric(sf::st_area(aoi)), area_source = "aoi")
-  } else {
-    list(area_m2 = polygon_area(prepared$hull$x, prepared$hull$y), area_source = "point_cloud_convex_hull")
-  }
+  area <- list(area_m2 = polygon_area(prepared$hull$x, prepared$hull$y), area_source = "point_cloud_convex_hull")
   inventory_started <- Sys.time()
-  measured <- prepared$measure(dtm_result$dtm, aoi)
+  measured <- prepared$measure(dtm_result$dtm)
   inventories <- measured$inventories
   dtm_result <- record_inventory_terrain_fills(dtm_result, attr(inventories, "terrain_fills"))
   inventory_elapsed_seconds <- as.numeric(difftime(Sys.time(), inventory_started, units = "secs"))

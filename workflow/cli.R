@@ -134,7 +134,6 @@ usage <- function() {
     "  --enable-csp true|false             Create PredInstance_CSP (default: false)",
     "  --seed-mode automatic|supplied     CSP seed source (default: automatic)",
     "  --seed-file TSV                    X/Y/Z/TreeID table for supplied seeds",
-    "  --aoi-json GEOJSON                 Optional AOI in the point-cloud CRS",
     "  --dtm GEOTIFF                      Use this DTM; otherwise generate one",
     "  --dtm-crs-local-ok true|false      Treat a projected metre DTM as already in the local cloud frame (default: false)",
     "  --dtm-lookup bilinear|nearest      Terrain sampling (default: bilinear)",
@@ -203,7 +202,6 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     enable_csp = FALSE,
     seed_mode = "automatic",
     seed_file = NULL,
-    aoi_json = NULL,
     dtm = NULL,
     dtm_crs_local_ok = FALSE,
     dtm_lookup = "bilinear",
@@ -290,7 +288,6 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     else if (key == "--enable-csp") config$enable_csp <- parse_bool(value, key)
     else if (key == "--seed-mode") config$seed_mode <- value
     else if (key == "--seed-file") config$seed_file <- value
-    else if (key == "--aoi-json") config$aoi_json <- value
     else if (key == "--dtm") config$dtm <- value
     else if (key == "--dtm-crs-local-ok") config$dtm_crs_local_ok <- parse_bool(value, key)
     else if (key == "--dtm-lookup") config$dtm_lookup <- value

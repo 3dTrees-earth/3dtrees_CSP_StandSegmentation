@@ -1,3 +1,10 @@
+# CspStandSegmentation 1.0.0 (3Dtrees fork), fourth re-release
+
+- The area of interest is removed, as upstream CspStandSegmentation has none:
+  no `--aoi-json`, no `dtm_aoi.tif`, and the stand area is always the point
+  cloud's convex hull (`area_source` `point_cloud_convex_hull`). Every tree of
+  the input is inventoried; clip the cloud before the tool to limit the area.
+
 # CspStandSegmentation 1.0.0 (3Dtrees fork), third re-release
 
 - Each segmentation names its species IDs with its own list:

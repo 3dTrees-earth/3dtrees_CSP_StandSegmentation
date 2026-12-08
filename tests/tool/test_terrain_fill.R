@@ -59,25 +59,13 @@ near <- colSums((t(terra::xyFromCell(dtm, seq_along(grid))) - terra::xyFromCell(
 grid[near <= 25] <- NA_real_
 large_hole <- write_fixture("large-hole", grid)
 
-# Crop an AOI containing the point cloud and the hole. Verify the same AOI
-# raster that would be produced directly from the unmodified holed input.
-xmin <- min(cloud$X) - 1
-xmax <- max(cloud$X) + 1
-ymin <- min(cloud$Y) - 1
-ymax <- max(cloud$Y) + 1
-polygon <- rbind(c(xmin, ymin), c(xmax, ymin), c(xmax, ymax), c(xmin, ymax), c(xmin, ymin))
-aoi <- file.path(work, "aoi.geojson")
-crs <- sf::st_crs(cloud)
-sf::st_write(sf::st_sfc(sf::st_polygon(list(polygon)), crs = crs), aoi, quiet = TRUE)
-expected_aoi <- file.path(work, "expected-aoi.tif")
-write_aoi_dtm(terra::rast(holed), read_aoi(aoi, crs), expected_aoi, local = FALSE)
 hash <- function(path) unname(tools::md5sum(path))
 
 run_case <- function(label, mode, path, flags = character(), failure = NULL) {
   output <- file.path(work, label)
   config <- parse_cli_args(c(
     "--input", input, "--output-dir", output, "--instance-attribute", "PredInstance_FM",
-    "--dtm", path, "--inventory-workers", "2", "--aoi-json", aoi,
+    "--dtm", path, "--inventory-workers", "2",
     if (mode == "csp") c("--enable-csp", "true") else c("--inventory-read-mode", mode),
     flags
   ))
@@ -93,7 +81,7 @@ run_case <- function(label, mode, path, flags = character(), failure = NULL) {
     stopifnot(length(filled) == 1L, grepl("1 filled NoData cells", filled, fixed = TRUE),
               grepl("largest fill distance: 1 m", filled, fixed = TRUE),
               metadata$dtm_filled_cells == 1L, metadata$dtm_max_fill_distance_m == 1,
-              metadata$dtm_fill_cap_m == 5, hash(file.path(output, "dtm_aoi.tif")) == hash(expected_aoi))
+              metadata$dtm_fill_cap_m == 5)
   } else {
     stopifnot(!length(filled), !file.exists(file.path(output, "run_metadata.json")))
   }

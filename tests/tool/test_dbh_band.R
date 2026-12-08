@@ -40,7 +40,7 @@ band_total <- sum(in_dbh_band(normalized, config))
 dbh_close <- function(value) is.finite(value) && abs(value - 2 * radius) < 0.02
 
 crs <- sf::st_crs(32632)
-measure <- function(points, config) inventory_from_points(points, spec, config, NULL, crs)
+measure <- function(points, config) inventory_from_points(points, spec, config)
 
 # 1. One batch.
 full <- measure(data.table::copy(normalized), config)
@@ -61,7 +61,7 @@ stream <- function(points, config) {
   for (start in seq.int(1L, nrow(points), by = 50000L)) {
     tree <- add_tree_points(tree, points[start:min(start + 49999L, nrow(points))], spec, config)
   }
-  finish_tree(tree, 1, spec, config, NULL, crs)
+  finish_tree(tree, 1, spec, config)
 }
 same_tree <- function(a, b) {
   columns <- c("x", "y", "z", "dbh_m", "height_m", "convex_hull_area_m2", "point_count",
@@ -90,7 +90,7 @@ stopifnot(median_of_counts(counts) == 2, median_of_counts(add_value_counts(count
 species_spec <- list(source = "SAT", instance = "PredInstance_SAT", species = "sp", species_prob = "prob")
 labelled <- data.table::copy(normalized)[1:1000]
 labelled[, `:=`(sp = rep(c(14, NA, 3, 14), 250L), prob = rep(c(0.2, 0.9, 0.5, 0.4), 250L))]
-voted <- inventory_from_points(labelled, species_spec, config, NULL, crs)
+voted <- inventory_from_points(labelled, species_spec, config)
 stopifnot(voted$species_id == 14, abs(voted$species_prob - 0.3) < 1e-12,
           abs(voted$species_conflict_fraction - 1 / 3) < 1e-12)
 

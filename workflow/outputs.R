@@ -311,11 +311,10 @@ write_inventory_manifest <- function(exports, config, crs, dtm, stage_dir) {
     segmentations = unname(specs),
     tables = lapply(exports$tables, function(table) list(fields = output_field_units(names(table)))),
     dtm = c(list(key = "dtm_full.tif", source = dtm$method,
-                 crs_wkt = terra::crs(raster), resolution_m = as.numeric(terra::res(raster)),
-                 aoi_key = if (file.exists(file.path(stage_dir, "dtm_aoi.tif"))) "dtm_aoi.tif" else NULL),
+                 crs_wkt = terra::crs(raster), resolution_m = as.numeric(terra::res(raster))),
             terrain),
     artifacts = c(exports$artifacts, list(list(key = "dtm_full.tif", format = "geotiff")),
-                  lapply(intersect(c("dtm_aoi.tif", "effective_seeds.tsv", "segmented_csp.laz", "instance_index.json",
+                  lapply(intersect(c("effective_seeds.tsv", "segmented_csp.laz", "instance_index.json",
                                      "run_metadata.json", "resource_summary.json"), list.files(stage_dir)),
                          function(key) list(key = key, format = tools::file_ext(key))))
   )

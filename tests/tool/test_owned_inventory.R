@@ -123,7 +123,7 @@ writeLines(c(
 stopifnot(system2("python3", c(shQuote(regroup_script), shQuote(regroup_stream$owned_index_path))) == 0L)
 regroup_stream$owned_index <- jsonlite::fromJSON(regroup_stream$owned_index_path, simplifyVector = FALSE)
 regrouped <- inventory_from_owned_windows(regroup_stream, terra::rast(dtm_path),
-                                           parallel_config, NULL, sf::st_crs(cloud))
+                                           parallel_config)
 regroup_output <- file.path(work, "regroup-output")
 dir.create(regroup_output)
 invisible(write_outputs(regrouped, list(area_m2 = 1, area_source = "fixture"), regroup_output,
@@ -144,7 +144,7 @@ config$inventory_buffer <- 20
 # Called without run_tool, so resolve the auto defaults (index workers) here.
 config <- resolve_inventory_read_mode(config, input)
 stream <- index_owned_inventory(input, config$segmentation_specs, config, work)
-result <- inventory_from_owned_windows(stream, terra::rast(dtm_path), config, NULL, sf::st_crs(cloud))
+result <- inventory_from_owned_windows(stream, terra::rast(dtm_path), config)
 for (slug in names(result)) {
   baseline <- read_inventory(config$output_dir, slug)
   rows <- result[[slug]]
@@ -160,7 +160,7 @@ bad_plan <- stream$owned_index$layouts[[1L]]$windows[[1L]]
 bad_plan$counts[[1L]] <- bad_plan$counts[[1L]] + 1
 error <- tryCatch({
   read_owned_window(stream, stream$layouts[[1L]], bad_plan, 1L,
-                    terra::rast(dtm_path), config, NULL, sf::st_crs(cloud))
+                    terra::rast(dtm_path), config)
   NULL
 }, error = conditionMessage)
 stopifnot(!is.null(error), grepl("Incomplete owned instances", error))
@@ -180,7 +180,7 @@ terra::writeRaster(bad_dtm, bad_dtm_path)
 error <- tryCatch({
   suppressWarnings(read_parallel_owned_window(failure_stream, stream$layouts[[1L]],
     stream$owned_index$layouts[[1L]]$windows[[1L]], 1L, bad_dtm_path,
-    modifyList(config, list(dtm_fill_radius = 0L)), NULL, sf::st_crs(cloud)))
+    modifyList(config, list(dtm_fill_radius = 0L))))
   NULL
 }, error = conditionMessage)
 nodata_message <- "DTM has missing or non-finite cells under inventoried points"
@@ -232,7 +232,7 @@ for (mode in c("raise", "kill")) {
   error <- tryCatch({
     read_parallel_owned_window(failure_stream, stream$layouts[[1L]],
       stream$owned_index$layouts[[1L]]$windows[[1L]], 1L, dtm_path,
-      config, NULL, sf::st_crs(cloud))
+      config)
     ""
   }, error = conditionMessage)
   expected <- if (mode == "raise") {

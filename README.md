@@ -205,7 +205,7 @@ Units are also listed per field in `manifest.json`.
 | `metrics_point_count` | | Grid points the geometry was measured on (`--metrics-grid`) |
 | `species_id`, `species_prob` | | Modal species ID and median probability of the points with that ID (only with species dimensions) |
 | `species_conflict_fraction` | | Share of the tree's points with another species ID |
-| `scientific_name`, `common_name`, `taxonomy_version`, `model_version` | | From `--species-lookup`, when supplied |
+| `scientific_name`, `common_name`, `taxonomy_version`, `model_version` | | DetailView's 33 classes, or `--species-lookup` when supplied |
 | `pred_score_values` | | Every distinct value of the segmentation's `--score-attribute` in the tree with its point count as JSON (`[{"score":0.83,"point_count":12000}, ...]`, most points first; counted over all points). An instance merged from several predicted instances shows each one's score. Only for segmentations with a score attribute |
 | `dbh_quality_code`, `dbh_quality_label` | | 1 `too_few_stem_slice_points`, 2 `fallback_circle_estimate`, 3 `rejected_or_unstable_fit`, 4 `spline_fit`, 9 no measurement; the label is `dbh_unavailable` whenever `dbh_m` is null |
 | `dbh_runs`, `dbh_runs_fitted`, `dbh_spread_m` | –, –, m | DBH runs made, runs that produced a DBH, and max − min of their DBH values |
@@ -241,11 +241,14 @@ tree has a DBH), `mean_dbh_m`, `median_dbh_m`, `dbh_p05_m`, `dbh_p25_m`,
 `height_p25_m`, `height_p75_m`, `height_p95_m` (m), and `crs`, the source CRS of
 all coordinates (`EPSG:<code>`, projected WKT, or the local frame label).
 
-If species predictions are present, `--species-lookup lookup.tsv` can add names
-and taxonomy/model versions. The lookup needs `segmentation_source`,
+If species predictions are present, their IDs are named from DetailView's
+`lookup.csv` (33 classes, copied unchanged into
+`workflow/detailview_species_lookup.csv`; `taxonomy_version`
+`DetailView lookup.csv (33 classes)`, `model_version` `DetailView`). ID 255
+(no prediction) and any ID outside the list stay unnamed. `--species-lookup
+lookup.tsv` replaces the built-in list; it needs `segmentation_source`,
 `species_id`, `scientific_name`, `taxonomy_version`, and `model_version` columns;
-`common_name` is optional. Without a lookup the inventory has species IDs
-only; no names are invented.
+`common_name` is optional.
 
 Processing is fail-atomic: the final output directory is published only after
 all requested products succeed.

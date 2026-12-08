@@ -100,6 +100,24 @@ read_species_lookup <- function(path) {
   lookup[, c(required, "common_name"), with = FALSE]
 }
 
+# DetailView's own lookup.csv (3dTrees-earth/3dTrees_DetailView src/lookup.csv,
+# identical in v1.0.0 to v1.1.1 and upstream JulFrey/DetailView), copied
+# unchanged. It names the species IDs every segmentation's species attribute
+# holds when no --species-lookup is given; 255 (no prediction) stays unnamed.
+detailview_species_lookup_path <- file.path(dirname(normalizePath(sys.frame(1)$ofile)), "detailview_species_lookup.csv")
+detailview_taxonomy_version <- "DetailView lookup.csv (33 classes)"
+
+default_species_lookup <- function(specs) {
+  sources <- unlist(lapply(specs, function(spec) if (!is.null(spec$species)) spec$source))
+  if (!length(sources)) return(NULL)
+  classes <- data.table::fread(detailview_species_lookup_path, colClasses = c("character", "numeric"))
+  lookup <- data.table::CJ(segmentation_source = sources, species_id = classes$species_id, sorted = FALSE)
+  lookup[classes, scientific_name := gsub("_", " ", i.species, fixed = TRUE), on = "species_id"]
+  lookup[, `:=`(taxonomy_version = detailview_taxonomy_version, model_version = "DetailView",
+                common_name = NA_character_)]
+  lookup[]
+}
+
 attach_species_metadata <- function(inventory, lookup) {
   if (is.null(lookup) || !"species_id" %in% names(inventory)) return(inventory)
   merge(inventory, lookup, by = c("segmentation_source", "species_id"), all.x = TRUE, sort = FALSE)
@@ -127,7 +145,8 @@ evidence_columns <- c("dbh_fits", "dbh_slices", "crown_hull")
 # reads only for an opened tree. stand_summary.csv holds one row per
 # segmentation and the CRS of every coordinate.
 write_outputs <- function(inventories, area, stage_dir, config, crs) {
-  lookup <- read_species_lookup(config$species_lookup)
+  lookup <- if (is.null(config$species_lookup)) default_species_lookup(config$segmentation_specs) else
+    read_species_lookup(config$species_lookup)
   inventories <- lapply(inventories, function(inventory) {
     attach_species_metadata(with_geographic_coordinates(inventory, crs), lookup)
   })

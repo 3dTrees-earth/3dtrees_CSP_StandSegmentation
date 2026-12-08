@@ -131,7 +131,7 @@ usage <- function() {
     "  --dtm-lookup bilinear|nearest      Terrain sampling (default: bilinear)",
     "  --dtm-fill-max-distance METRES    Fill NoData under points within this distance (default: 5, 0 disables)",
     "  --dtm-fill-radius CELLS           Optional additional fill cap, 0–16 cells (0 disables fill)",
-    "  --species-lookup TSV               Species names and taxonomy/model versions",
+    "  --species-lookup TSV               Species names and taxonomy/model versions (default:\n                                     DetailView's lookup.csv for every species attribute)",
     "  --dtm-resolution METRES            DTM cell size (default: 0.2)",
     "  --read-chunk-size METRES            Spatial DTM/inventory tile size (default: 300)",
     "  --chunk-buffer METRES               DTM chunk buffer (default: 5)",

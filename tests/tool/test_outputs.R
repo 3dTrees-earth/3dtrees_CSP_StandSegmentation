@@ -111,3 +111,16 @@ expect_error(validate_inventory_manifest(invalid, stage), "missing an inventory 
 
 unlink(work, recursive = TRUE, force = TRUE)
 cat("output contract tests passed\n")
+
+# Without --species-lookup, every species attribute is named from DetailView's lookup.csv.
+default_stage <- tempfile("csp-default-species-")
+dir.create(default_stage)
+default_inventory <- data.table::copy(inventory)[, species_id := c(0, 255)]
+default_exports <- write_outputs(list(SAT = default_inventory), list(area_m2 = 10000, area_source = "aoi"),
+                                 default_stage, modifyList(config, list(species_lookup = NULL)), crs)
+named <- default_exports$inventories$SAT[order(species_id)]
+stopifnot(
+  identical(named$scientific_name, c("Abies alba", NA_character_)),
+  identical(named$taxonomy_version, c("DetailView lookup.csv (33 classes)", NA_character_)),
+  nrow(data.table::fread(detailview_species_lookup_path)) == 33L
+)

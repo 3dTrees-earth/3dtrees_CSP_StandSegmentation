@@ -1,3 +1,40 @@
+# CspStandSegmentation 1.0.0 (3Dtrees fork), fifth re-release
+
+Fixes from two code reviews (9 Dec 2026), with a regression test for each:
+
+- An instance dimension named like an internal variable (`id`) no longer
+  mixes trees; tree points are selected outside `data.table`.
+- Selective LAZ decoding reads `scan_direction_flag` and
+  `edge_of_flight_line` from the flags layer (they decoded as zeros).
+- A DBH run whose upstream call fails stays in the 5-run vote, evidence keeps
+  run numbers, and a killed fit process stops the run instead of shrinking
+  the vote. Run seeds are computed in double precision (no integer overflow).
+- A DTM tile worker that dies is an error, not an empty tile.
+- `--instance-attribute CSP` with CSP enabled is refused; the manifest checks
+  every requested segmentation against the exported inventories.
+- Outputs are published with one directory rename.
+- Concurrent COPC windows share the decoder processes instead of each
+  starting the full pool; a single oversized COPC node is refused before
+  decoding; the streaming DTM checks its grid memory against the grant first.
+- Working column names (`Zref`, `source_order__`, `partition__`) are reserved
+  for every dimension role; a probability dimension without a species
+  dimension is refused; COPC detection checks the LAS 1.4 header as raw bytes;
+  conflicting CRS records are compared after parsing.
+- Instance IDs must be whole numbers up to 2^53 in every reader.
+- A segmentation without trees gives an empty inventory instead of failing
+  the run. Degenerate crowns write no crown polygon.
+- A DTM or cloud CRS declaring non-metre vertical units, or two different
+  declared vertical datums, stop the run.
+- Paths with spaces work for the streaming DTM and sequential scan.
+
+Structure (no change to measurements): one input file only (directory input
+and the R spatial partition reader are gone); the sequential scan writes ID
+partitions directly (no spatial buckets, no million-ID cap); `tool.R` is split
+into `crs.R`, `dtm.R`, `csp.R`, `stand_summary.R` and `point_cloud_input.R`;
+CSP and inventory-only runs share one finish step; one option table drives
+argument parsing and `--help`; `--dtm-fill-radius` is removed
+(`--dtm-fill-max-distance` covers it).
+
 # CspStandSegmentation 1.0.0 (3Dtrees fork), fourth re-release
 
 - The area of interest is removed, as upstream CspStandSegmentation has none:

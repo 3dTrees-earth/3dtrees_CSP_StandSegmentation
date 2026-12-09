@@ -11,13 +11,12 @@ terrain_values <- function(dtm) {
   terrain_cache$values
 }
 
-terrain_fill_cap <- function(dtm, config) {
-  min(config$dtm_fill_max_distance %||% 5,
-      if (is.null(config$dtm_fill_radius)) Inf else config$dtm_fill_radius * min(terra::res(dtm)))
-}
+# Largest distance (m) from a NoData cell under a point to the finite cell
+# whose height it takes; 0 refuses every hole.
+terrain_fill_cap <- function(config) config$dtm_fill_max_distance %||% 5
 
 new_terrain_fill <- function(dtm, config) {
-  cap <- terrain_fill_cap(dtm, config)
+  cap <- terrain_fill_cap(config)
   if (cap == 0) return(NULL)
   list(cap = cap, estimates = new.env(parent = emptyenv()))
 }
@@ -54,7 +53,7 @@ estimate_terrain <- function(dtm, values, cell, cap) {
     if (radius == cap) {
       xy <- terra::xyFromCell(dtm, cell)[1L, ]
       abort(sprintf(paste("DTM NoData hole at cell %.0f (x=%.6f, y=%.6f) extends more than %g m",
-                          "to the nearest original finite cell centre (--dtm-fill-max-distance or --dtm-fill-radius)"),
+                          "to the nearest original finite cell centre (--dtm-fill-max-distance)"),
                     cell, xy[[1L]], xy[[2L]], cap))
     }
     radius <- min(cap, 2 * radius)

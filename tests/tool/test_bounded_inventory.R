@@ -20,6 +20,12 @@ points <- data.table::data.table(
 test_config <- list(slice_min = 0.3, slice_max = 4, slice_increment = 0.2,
                     slice_width = 0.1, max_dbh = 1, geometry_threads = 1L,
                     non_tree_ids = 0, random_seed = 42L, dbh_runs = 5L, geometry_k = 10L, metrics_grid = 0)
+# Partition files are little-endian float64 rows, as the scanner writes them.
+append_partition <- function(path, values) {
+  connection <- file(path, open = "ab")
+  on.exit(close(connection))
+  writeBin(as.double(t(as.matrix(values))), connection, size = 8L, endian = "little")
+}
 partition <- file.path(work, "partition.bin")
 append_partition(partition, points)
 sat_spec <- list(source = "SAT", instance = "PredInstance_SAT")
@@ -82,7 +88,7 @@ status <- suppressWarnings(system2("Rscript", c(
   "--instance-attribute", "PredInstance_SAT",
   "--read-chunk-size", "10",
   "--inventory-partitions", "8", "--inventory-workers", "1",
-  "--inventory-read-mode", "spatial"
+  "--inventory-read-mode", "sequential"
 ), stdout = log, stderr = log))
 if (!identical(status, 0L)) stop(paste(readLines(log, warn = FALSE), collapse = "\n"))
 inventory <- data.table::as.data.table(utils::read.csv(file.path(output, "inventory.csv")))
@@ -100,7 +106,7 @@ generated_status <- suppressWarnings(system2("Rscript", c(
   "--instance-attribute", "PredInstance_SAT",
   "--read-chunk-size", "10",
   "--inventory-partitions", "8", "--inventory-workers", "1",
-  "--inventory-read-mode", "spatial", "--dtm-workers", "1", "--debug-outputs", "true"
+  "--inventory-read-mode", "sequential", "--dtm-workers", "1", "--debug-outputs", "true"
 ), stdout = generated_log, stderr = generated_log))
 if (!identical(generated_status, 0L)) {
   stop(paste(readLines(generated_log, warn = FALSE), collapse = "\n"))

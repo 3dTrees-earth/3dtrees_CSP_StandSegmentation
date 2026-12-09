@@ -10,7 +10,6 @@ script_path <- function() {
 repository_root <- normalizePath(file.path(script_path(), ".."), mustWork = TRUE)
 source(file.path(repository_root, "workflow", "cli.R"))
 source(file.path(repository_root, "workflow", "tool.R"))
-source(file.path(repository_root, "workflow", "outputs.R"))
 
 if ("--version" %in% commandArgs(trailingOnly = TRUE)) {
   description <- read.dcf(file.path(repository_root, "DESCRIPTION"))

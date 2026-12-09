@@ -39,8 +39,7 @@ spatial_chunks <- function(...) stop("Owned reader requested a legacy spatial gr
 run_tool(config)
 spatial_chunks <- legacy_spatial_chunks
 metadata <- jsonlite::fromJSON(file.path(config$output_dir, "run_metadata.json"), simplifyVector = FALSE)
-stopifnot(metadata$read_mode == "copc_owned_windows", metadata$partition_bytes == 0,
-          metadata$xy_spool_bytes == 0, metadata$spatial_bucket_bytes == 0,
+stopifnot(metadata$read_mode == "copc_owned_windows", is.null(metadata$partition_bytes),
           metadata$owned_copc$index_audit$decoded_points == nrow(cloud@data))
 for (spec in config$segmentation_specs) {
   slug <- spec$source
@@ -180,7 +179,7 @@ terra::writeRaster(bad_dtm, bad_dtm_path)
 error <- tryCatch({
   suppressWarnings(read_parallel_owned_window(failure_stream, stream$layouts[[1L]],
     stream$owned_index$layouts[[1L]]$windows[[1L]], 1L, bad_dtm_path,
-    modifyList(config, list(dtm_fill_radius = 0L))))
+    modifyList(config, list(dtm_fill_max_distance = 0))))
   NULL
 }, error = conditionMessage)
 nodata_message <- "DTM has missing or non-finite cells under inventoried points"
@@ -190,7 +189,7 @@ stopifnot(!is.null(error), grepl("instance worker reported an R error", error, f
 
 failed_config <- config
 failed_config$dtm <- bad_dtm_path
-failed_config$dtm_fill_radius <- 0L
+failed_config$dtm_fill_max_distance <- 0
 failed_config$inventory_workers <- 4L  # fork concurrent windows as well as instance workers
 failed_config$output_dir <- file.path(work, "failed-nodata")
 prior_memory <- Sys.getenv("GALAXY_MEMORY_MB", unset = NA_character_)
@@ -261,17 +260,17 @@ bilinear <- parallel_config
 bilinear$segmentation_specs <- bilinear$segmentation_specs[1L]
 bilinear$dtm <- sloped_path
 bilinear$dtm_lookup <- "bilinear"
-bilinear$dtm_fill_radius <- 1L
+bilinear$dtm_fill_max_distance <- 1
 bilinear$output_dir <- file.path(work, "bilinear-owned")
 logs <- capture.output(run_tool(bilinear), type = "message")
 stopifnot("CSP workflow: bilinear DTM lookup" %in% logs)
 manifest <- jsonlite::fromJSON(file.path(bilinear$output_dir, "manifest.json"))
 metadata <- jsonlite::fromJSON(file.path(bilinear$output_dir, "run_metadata.json"))
 stopifnot(identical(manifest$dtm$terrain_lookup, "bilinear"),
-          identical(manifest$dtm$fill_radius_cells, 1L), manifest$dtm$filled_cells == 1L,
+          manifest$dtm$filled_cells == 1L,
           manifest$dtm$fill_cap_m == 1, manifest$dtm$max_fill_distance_m == 1,
           identical(metadata$terrain_lookup, "bilinear"),
-          identical(metadata$dtm_fill_radius_cells, 1L), metadata$dtm_filled_cells == 1L,
+          metadata$dtm_filled_cells == 1L,
           metadata$dtm_fill_cap_m == 1, metadata$dtm_max_fill_distance_m == 1)
 owned_bilinear <- read_inventory(bilinear$output_dir, "FM")
 bilinear$output_dir <- file.path(work, "bilinear-sequential")

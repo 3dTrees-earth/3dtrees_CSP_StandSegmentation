@@ -1,81 +1,50 @@
-run_chunked_inventory <- function(config, files, stage_dir, output_parent, started) {
+# Inventory without CSP: header, DTM, one streaming reader, then the shared
+# finish. Memory is bounded by the reader, not by the cloud.
+run_chunked_inventory <- function(config, input, stage_dir, output_parent, started) {
   work_dir <- tempfile("csp-chunks-", tmpdir = scratch_parent(config, output_parent))
   dir.create(work_dir)
   on.exit(unlink(work_dir, recursive = TRUE, force = TRUE), add = TRUE)
-  bounds <- if (config$inventory_read_mode %in% c("sequential", "copc-owned") &&
-                length(files) == 1L) {
-    point_cloud_bounds_python(files[[1L]], work_dir)
-  } else point_cloud_bounds(files)
-  validate_inventory_crs(bounds$crs, bounds)
-  warn_unused_dtm_crs_override(config, bounds$crs)
-  available <- unique(c(
-    "X", "Y", "Z",
-    if (is.null(bounds$available_dimensions)) names(inventory_standard_attributes),
-    if (!is.null(bounds$available_dimensions)) inventory_canonical_names(bounds$available_dimensions) else
-      unlist(lapply(bounds$headers, extra_byte_names), use.names = FALSE)
-  ))
+  bounds <- point_cloud_bounds_python(input, work_dir)
+  crs <- bounds$crs
+  validate_inventory_crs(crs, bounds)
+  validate_vertical_compatibility(crs)
+  warn_unused_dtm_crs_override(config, crs)
+  available <- c("X", "Y", "Z", inventory_canonical_names(bounds$available_dimensions))
   for (spec in config$segmentation_specs) {
-    required <- inventory_spec_dimensions(spec)
-    missing <- setdiff(required[!is.na(required)], available)
+    missing <- setdiff(inventory_spec_dimensions(spec), available)
     if (length(missing)) abort(sprintf("Requested dimensions are missing for %s: %s", spec$instance, paste(missing, collapse = ", ")))
   }
-  las_crs <- bounds$crs
+
   message("CSP workflow: preparing DTM")
   dtm_started <- Sys.time()
-  dtm_result <- make_inventory_dtm(files, bounds, config, work_dir, stage_dir)
+  dtm_result <- make_inventory_dtm(input, bounds, config, work_dir, stage_dir)
   dtm_elapsed_seconds <- as.numeric(difftime(Sys.time(), dtm_started, units = "secs"))
   message(sprintf("CSP workflow: DTM ready in %.1f s; preparing inventory reader", dtm_elapsed_seconds))
-  prepared <- prepare_inventory_reader(files, bounds, config, work_dir, stage_dir)
+  prepared <- prepare_inventory_reader(input, config, work_dir, stage_dir)
   area <- list(area_m2 = polygon_area(prepared$hull$x, prepared$hull$y), area_source = "point_cloud_convex_hull")
+
   inventory_started <- Sys.time()
   measured <- prepared$measure(dtm_result$dtm)
   inventories <- measured$inventories
   dtm_result <- record_inventory_terrain_fills(dtm_result, attr(inventories, "terrain_fills"))
   inventory_elapsed_seconds <- as.numeric(difftime(Sys.time(), inventory_started, units = "secs"))
   message(sprintf("CSP workflow: inventory ready in %.1f s; exporting", inventory_elapsed_seconds))
-  export_started <- Sys.time()
-  exports <- write_outputs(inventories, area, stage_dir, config, las_crs)
-  export_elapsed_seconds <- as.numeric(difftime(Sys.time(), export_started, units = "secs"))
 
+  candidates <- dtm_result$candidate_metadata
+  candidate_fields <- c("candidate_resolution_m", "candidate_xy_mode", "candidate_points", "elapsed_seconds",
+                        "average_cpu_cores", "worker_peak_rss_sum_upper_bound_kb", "parent_peak_rss_kb")
+  candidate_metadata <- if (is.null(candidates)) list() else stats::setNames(
+    candidates[candidate_fields], paste0("dtm_", sub("^(candidate_)?", "candidate_", candidate_fields)))
   metadata <- c(list(
-    tool = "3Dtrees: CSP StandSegmentation",
-    package_version = as.character(utils::packageVersion("CspStandSegmentation")),
-    input_files = unname(files), input_bytes = unname(sum(file.info(files)$size)),
-    segmentation_dimensions = vapply(config$segmentation_specs, `[[`, character(1), "instance"),
-    species_dimensions_supplied = any(vapply(config$segmentation_specs, function(spec) !is.null(spec$species), logical(1))),
     csp_enabled = FALSE, csp_seed_count = 0L, csp_unassigned_point_count = 0L,
     dtm_elapsed_seconds = dtm_elapsed_seconds,
     inventory_elapsed_seconds = inventory_elapsed_seconds,
-    export_elapsed_seconds = export_elapsed_seconds,
     dtm_workers = dtm_result$workers,
     dtm_valid_chunk_count = dtm_result$valid_chunk_count,
     dtm_strategy = dtm_result$strategy,
-    dtm_candidate_resolution_m = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$candidate_resolution_m,
-    dtm_candidate_xy_mode = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$candidate_xy_mode,
-    dtm_candidate_points = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$candidate_points,
-    dtm_candidate_elapsed_seconds = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$elapsed_seconds,
-    dtm_candidate_average_cpu_cores = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$average_cpu_cores,
-    dtm_candidate_worker_peak_rss_sum_upper_bound_kb = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$worker_peak_rss_sum_upper_bound_kb,
-    dtm_candidate_parent_peak_rss_kb = if (is.null(dtm_result$candidate_metadata)) NULL else dtm_result$candidate_metadata$parent_peak_rss_kb,
     dtm_worker_peak_rss_sum_kb = dtm_result$worker_peak_rss_sum_kb,
     dtm_worker_peak_rss_max_kb = dtm_result$worker_peak_rss_max_kb,
-    inventory_workers = config$inventory_workers,
-    ground_method = dtm_result$method, dtm_resolution_m = as.numeric(terra::res(dtm_result$dtm)),
-    area_source = area$area_source, area_m2 = area$area_m2,
-    random_seed = config$random_seed, routing_workers = config$routing_workers,
-    geometry_threads = config$geometry_threads, voxel_resolution_m = config$voxel_resolution
-  ), prepared$metadata, measured$metadata)
-  write_inventory_run_metadata(config, metadata, dtm_result, stage_dir)
-  completed <- Sys.time()
-  resources <- list(
-    elapsed_seconds = as.numeric(difftime(completed, started, units = "secs")),
-    process_peak_rss_kb = process_peak_rss_kb(), input_bytes = unname(sum(file.info(files)$size)),
-    input_points = prepared$point_count, routing_workers = config$routing_workers,
-    inventory_workers = config$inventory_workers,
-    geometry_threads = config$geometry_threads,
-    note = "Process-local VmHWM only; container/cgroup telemetry is recorded by benchmark runs."
-  )
-  write_debug_json(config, resources, file.path(stage_dir, "resource_summary.json"))
-  write_inventory_manifest(exports, config, las_crs, dtm_result, stage_dir)
-  resources
+    inventory_workers = config$inventory_workers
+  ), candidate_metadata, prepared$metadata, measured$metadata)
+  finish_run(config, input, stage_dir, started, inventories, area, crs, dtm_result, metadata, prepared$point_count)
 }

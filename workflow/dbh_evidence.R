@@ -15,6 +15,7 @@ evidence_enabled <- function(config) !is.null(config$dbh_evidence_dir)
 record_evidence <- function(config, table_name, rows) {
   if (!evidence_enabled(config) || is.null(rows) || !nrow(rows)) return(invisible())
   path <- file.path(config$dbh_evidence_dir, sprintf("%s-%d.csv", table_name, Sys.getpid()))
+  if ("instance_id" %in% names(rows)) rows <- data.table::copy(rows)[, instance_id := sprintf("%.0f", instance_id)]
   data.table::fwrite(rows, path, append = file.exists(path), col.names = !file.exists(path))
   invisible()
 }
@@ -23,21 +24,26 @@ record_evidence <- function(config, table_name, rows) {
 # mm coordinates), embedded in the table like the slices.
 record_crown_hull <- function(config, instance, id, x, y) {
   if (!evidence_enabled(config) || length(x) < 3L) return(invisible())
-  ring <- chull(x, y)
+  # The ring is the hull of the 1 mm-rounded coordinates it is written with,
+  # so rounding cannot fold it; collinear or stacked crowns have no polygon.
+  vertices <- unique(data.table::data.table(x = round(x, 3L), y = round(y, 3L)))
+  if (nrow(vertices) < 3L) return(invisible())
+  ring <- grDevices::chull(vertices$x, vertices$y)
+  if (length(ring) < 3L || polygon_area(vertices$x[ring], vertices$y[ring]) <= 0) return(invisible())
   ring <- c(ring, ring[[1L]])
   record_evidence(config, "crown_hulls", data.table::data.table(
     instance_dimension = instance, instance_id = as.numeric(id),
-    ring = paste(sprintf("[%.3f,%.3f]", x[ring], y[ring]), collapse = ",")
+    ring = paste(sprintf("[%.3f,%.3f]", vertices$x[ring], vertices$y[ring]), collapse = ",")
   ))
 }
 
 # Called once per measured tree with every run's upstream result (`chosen` 0:
 # every run failed, so only the hull is recorded).
-record_tree_evidence <- function(config, instance, id, seed, fits, slices, chosen, points) {
+record_tree_evidence <- function(config, instance, id, run_seeds, fits, slices, chosen, points) {
   if (!evidence_enabled(config)) return(invisible())
   if (nrow(fits)) record_evidence(config, "dbh_runs", data.table::data.table(
     instance_dimension = instance, instance_id = as.numeric(id), run = seq_len(nrow(fits)),
-    seed = (seed + seq_len(nrow(fits)) - 1L) %% .Machine$integer.max,
+    seed = run_seeds[seq_len(nrow(fits))],
     dbh_m = fits$DBH, quality_code = as.integer(fits$quality_flag),
     reported = seq_len(nrow(fits)) == chosen
   ))

@@ -92,5 +92,12 @@ class ParallelTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed during'):
                 owned.build_index(copy.deepcopy(config))
 
+class NodeCeilingTests(unittest.TestCase):
+    def test_oversized_single_node_is_refused_before_decoding(self):
+        nodes = np.array([[100, 10, 5], [200, 10, 10**9]], dtype=np.uint64)
+        with self.assertRaisesRegex(ValueError, "byte offset 200"):
+            list(parallel.batches(nodes, 2000000, point_size=34))
+
+
 if __name__ == '__main__':
     unittest.main()

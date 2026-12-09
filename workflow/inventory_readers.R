@@ -1,12 +1,11 @@
 # Reader-specific preparation stays behind this boundary. The runner consumes
 # a hull, input statistics and one measurement operation, never partition paths.
-prepare_inventory_reader <- function(files, bounds, config, work_dir, stage_dir) {
+prepare_inventory_reader <- function(input, config, work_dir, stage_dir) {
   prepare <- switch(config$inventory_read_mode,
                     "copc-owned" = prepare_owned_reader,
                     "sequential" = prepare_partition_reader,
-                    "spatial" = prepare_partition_reader,
                     abort("Unsupported inventory reader"))
-  prepare(files, bounds, config, work_dir, stage_dir)
+  prepare(input, config, work_dir, stage_dir)
 }
 
 reader_input_metadata <- function(stream) {
@@ -17,16 +16,14 @@ reader_input_metadata <- function(stream) {
        input_decompressed_groups = stream$decompressed_groups)
 }
 
-prepare_owned_reader <- function(files, bounds, config, work_dir, stage_dir) {
-  stream <- index_owned_inventory(files, config$segmentation_specs, config, work_dir)
+prepare_owned_reader <- function(input, config, work_dir, stage_dir) {
+  stream <- index_owned_inventory(input, config$segmentation_specs, config, work_dir)
   if (isTRUE(config$debug_outputs) &&
       !file.copy(stream$owned_index_path, file.path(stage_dir, "instance_index.json"))) {
     abort("Could not preserve the complete-instance index")
   }
   metadata <- c(reader_input_metadata(stream), list(
-    read_mode = "copc_owned_windows", partition_elapsed_seconds = 0,
-    partition_bytes = 0, largest_partition_bytes = 0, inventory_partitions = 0,
-    partition_write_seconds = 0, xy_spool_bytes = 0, spatial_bucket_bytes = 0,
+    read_mode = "copc_owned_windows",
     inventory_memory_strategy = "owned_copc_pipe_complete_instances",
     inventory_seed_policy = "instance_identity_v1"))
   measure <- function(dtm) {
@@ -46,34 +43,24 @@ prepare_owned_reader <- function(files, bounds, config, work_dir, stage_dir) {
   list(point_count = stream$point_count, hull = stream$hull, metadata = metadata, measure = measure)
 }
 
-prepare_partition_reader <- function(files, bounds, config, work_dir, stage_dir) {
-  chunks <- spatial_chunks(bounds, config$read_chunk_size)
-  sequential <- identical(config$inventory_read_mode, "sequential")
+prepare_partition_reader <- function(input, config, work_dir, stage_dir) {
   started <- Sys.time()
-  stream <- if (sequential) {
-    stream_inventory_partitions_python(files, chunks, config$segmentation_specs, config, work_dir)
-  } else {
-    stream_inventory_partitions(files, chunks, config$segmentation_specs, config, work_dir, bounds$crs)
-  }
+  stream <- stream_inventory_partitions_python(input, config$segmentation_specs, config, work_dir)
   elapsed <- as.numeric(difftime(Sys.time(), started, units = "secs"))
   paths <- unlist(lapply(stream$layouts, function(layout) {
     list.files(layout$directory, pattern = "\\.bin$", full.names = TRUE)
   }), use.names = FALSE)
   sizes <- file.info(paths)$size
   metadata <- c(reader_input_metadata(stream), list(
-    read_mode = if (sequential) "sequential_scan_and_instance_partitions" else "spatial_chunks_and_instance_partitions",
-    read_chunk_size_m = config$read_chunk_size, chunk_buffer_m = config$chunk_buffer,
-    spatial_chunk_count = if (sequential) 0L else length(chunks),
-    spatial_bucket_count = if (sequential) length(chunks) else 0L,
+    read_mode = "sequential_scan_and_instance_partitions",
     partition_elapsed_seconds = elapsed, spatial_read_seconds = stream$spatial_read_seconds,
     partition_write_seconds = stream$partition_write_seconds, hull_elapsed_seconds = stream$hull_elapsed_seconds,
-    xy_spool_bytes = stream$xy_spool_bytes, spatial_bucket_bytes = stream$spatial_bucket_bytes,
     sequential_scan_elapsed_seconds = stream$sequential_elapsed_seconds,
     sequential_scan_peak_rss_kb = stream$sequential_peak_rss_kb,
     partition_bytes = sum(sizes), largest_partition_bytes = if (length(sizes)) max(sizes) else 0,
     inventory_partitions = config$inventory_partitions,
     inventory_memory_strategy = "batched_dtm_ordered_instances_and_streaming_large_summaries",
-    inventory_seed_policy = if (config$inventory_workers > 1L) "base_seed_plus_partition_index" else "sequential_stream"))
+    inventory_seed_policy = "instance_identity_v1"))
   measure <- function(dtm) {
     list(inventories = inventory_from_partitions(stream, dtm, config), metadata = list())
   }

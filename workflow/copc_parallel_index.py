@@ -17,6 +17,19 @@ import numpy as np
 from stream_inventory_partitions import update_hull, decompression_groups
 
 MAX_COMPRESSED_BYTES = 64 * 1024**2
+# Hard ceiling for one indivisible COPC node: batches group nodes up to the
+# soft limits above, but a single node larger than this is refused before
+# its bytes are read or its points allocated.
+MAX_NODE_COMPRESSED_BYTES = 512 * 1024**2
+MAX_NODE_DECODED_BYTES = 2 * 1024**3
+
+
+def check_node(offset, byte_size, point_count, point_size):
+    decoded = int(point_count) * int(point_size)
+    if int(byte_size) > MAX_NODE_COMPRESSED_BYTES or decoded > MAX_NODE_DECODED_BYTES:
+        raise ValueError(f"COPC node at byte offset {int(offset)} is too large to decode safely: "
+                         f"{int(byte_size)} compressed bytes, {decoded} decoded bytes "
+                         f"(limits {MAX_NODE_COMPRESSED_BYTES} and {MAX_NODE_DECODED_BYTES})")
 _WORKER = None
 
 
@@ -41,9 +54,10 @@ def ordered_nodes(reader, audit):
     return nodes
 
 
-def batches(nodes, point_limit, compressed_limit=MAX_COMPRESSED_BYTES):
+def batches(nodes, point_limit, compressed_limit=MAX_COMPRESSED_BYTES, point_size=0):
     start = count = size = 0
-    for i, (_, byte_size, points) in enumerate(nodes):
+    for i, (offset, byte_size, points) in enumerate(nodes):
+        check_node(offset, byte_size, points, point_size)
         points, byte_size = int(points), int(byte_size)
         if i > start and (count + points > point_limit or size + byte_size > compressed_limit or i-start >= 4096):
             yield nodes[start:i], count, size
@@ -158,7 +172,7 @@ def index_summaries(reader, config, dimension_names):
         return result
     if workers == 1:
         initialize_worker(*initialization)
-        for batch, count, size in batches(nodes, limit, min(MAX_COMPRESSED_BYTES, budget)):
+        for batch, count, size in batches(nodes, limit, min(MAX_COMPRESSED_BYTES, budget), reader.header.point_format.size):
             payload, table = read(batch, size)
             audit['peak_queued_compressed_bytes'] = max(audit['peak_queued_compressed_bytes'], size)
             audit['peak_inflight_batches'] = 1
@@ -173,7 +187,7 @@ def index_summaries(reader, config, dimension_names):
                 for future in done:
                     queued -= pending.pop(future)
                     merge(future.result())
-            for batch, count, size in batches(nodes, limit, min(MAX_COMPRESSED_BYTES, budget)):
+            for batch, count, size in batches(nodes, limit, min(MAX_COMPRESSED_BYTES, budget), reader.header.point_format.size):
                 while pending and (len(pending) >= workers or queued + size > budget):
                     drain()
                 payload, table = read(batch, size)

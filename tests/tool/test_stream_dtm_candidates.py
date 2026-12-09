@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "workflow"))
-from stream_dtm_candidates import process_copc_sequential  # noqa: E402
+from stream_dtm_candidates import grid_workers, process_copc_sequential  # noqa: E402
 
 FIXTURE = ROOT / "tests" / "tool" / "fixtures" / "multi-instance.copc.laz"
 
@@ -36,6 +36,15 @@ class SequentialCopcDtmTests(unittest.TestCase):
         np.minimum.at(expected.ravel(), row * cols + col, z)
         self.assertEqual(count, header.point_count)
         np.testing.assert_array_equal(actual, expected)
+
+
+class GridMemoryTests(unittest.TestCase):
+    def test_grant_caps_workers_or_refuses_before_allocation(self):
+        gib = 1024**3
+        self.assertEqual(grid_workers(gib, 10, math.inf), 10)
+        self.assertEqual(grid_workers(gib, 10, 10 * gib), 6)
+        with self.assertRaises(SystemExit):
+            grid_workers(gib, 10, 3 * gib)
 
 
 if __name__ == "__main__":

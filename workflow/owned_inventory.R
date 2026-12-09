@@ -8,13 +8,12 @@ owned_reader_command <- function(config, arguments) {
           vapply(arguments, shQuote, character(1))), collapse = " ")
 }
 
-index_owned_inventory <- function(files, specs, config, work_dir) {
-  if (length(files) != 1L) abort("Owned COPC inventory requires exactly one merged COPC file")
+index_owned_inventory <- function(input, specs, config, work_dir) {
   layouts <- inventory_layouts(specs)
   config_path <- file.path(work_dir, "owned_config.json")
   index_path <- file.path(work_dir, "owned_index.json")
   log_path <- file.path(work_dir, "owned_index.log")
-  helper <- list(input = files[[1L]], batch_points = config$inventory_batch_points,
+  helper <- list(input = input, batch_points = config$inventory_batch_points,
                  index_workers = config$inventory_index_workers,
                  max_window_points = window_point_cap(),
                  decode_workers = config$inventory_decode_threads,
@@ -35,9 +34,6 @@ index_owned_inventory <- function(files, specs, config, work_dir) {
   xy <- do.call(rbind, index$stand_hull)
   xy <- matrix(as.numeric(xy), ncol = 2L)
   hull <- update_streaming_hull(NULL, xy[, 1L], xy[, 2L])
-  for (layout in index$layouts) {
-    if (!length(layout$instances)) abort(sprintf("No valid instances for %s", layout$slug))
-  }
   loaded <- unique(unlist(lapply(layouts, `[[`, "columns")))
   list(layouts = layouts, point_count = index$input_points, hull = hull,
        loaded_dimensions = loaded, dropped_dimensions = setdiff(inventory_canonical_names(unlist(index$available_dimensions)), loaded),
@@ -61,7 +57,8 @@ read_owned_window <- function(stream, layout, plan, window_index, dtm, config,
   log_path <- paste0(audit_path, ".log")
   command <- owned_reader_command(config, c(
     "read", "--config", stream$owned_config, "--index", stream$owned_index_path,
-    "--slug", spec$source, "--window", as.character(window_index - 1L), "--audit", audit_path))
+    "--slug", spec$source, "--window", as.character(window_index - 1L), "--audit", audit_path,
+    "--decode-workers", as.character(config$inventory_decode_threads)))
   if (is.null(connection)) connection <- pipe(paste(command, "2>", shQuote(log_path)), open = "rb")
   open <- TRUE
   on.exit(if (open) close(connection), add = TRUE)
@@ -75,8 +72,7 @@ read_owned_window <- function(stream, layout, plan, window_index, dtm, config,
     for (id in unique(points[[spec$instance]])) {
       key <- sprintf("%.0f", id)
       if (!key %in% ids) abort("COPC reader emitted an instance owned by another core")
-      keep <- points[[spec$instance]] == id
-      selected <- points[keep]
+      selected <- take_rows(points, points[[spec$instance]] == id)
       observed[[key]] <- observed[[key]] + nrow(selected)
       if (observed[[key]] > expected[[key]]) abort(sprintf("Excess points for owned instance %s", key))
       trees[[key]] <- add_tree_points(trees[[key]], selected, spec, config)
@@ -200,7 +196,8 @@ read_parallel_owned_window <- function(stream, layout, plan, window_index, dtm_p
   command <- owned_reader_command(config, c(
     "dispatch", "--config", stream$owned_config, "--index", stream$owned_index_path,
     "--slug", layout$spec$source, "--window", as.character(window_index - 1L),
-    "--groups", group_path, "--audit", audit_path))
+    "--groups", group_path, "--audit", audit_path,
+    "--decode-workers", as.character(config$inventory_decode_threads)))
   status <- system(paste(command, ">", shQuote(log_path), "2>&1"))
   if (status != 0L) {
     log_tail <- tail(readLines(log_path, warn = FALSE), 20L)
@@ -287,8 +284,11 @@ owned_window_tasks <- function(stream, config) {
 run_owned_window <- function(task, stream, dtm_path, config, workers) {
   lidR::set_lidr_threads(1L)
   data.table::setDTthreads(1L)
+  # Windows running side by side share the decoder pool in proportion to
+  # their workers, so their Python decoders never add up beyond the grant.
+  share <- max(1L, (config$inventory_decode_threads * workers) %/% max(1L, config$inventory_workers))
   config$inventory_workers <- workers
-  config$inventory_decode_threads <- min(config$inventory_decode_threads, max(1L, workers))
+  config$inventory_decode_threads <- min(config$inventory_decode_threads, share)
   message(sprintf("CSP workflow: owned %s window %d/%d (%d complete IDs, %d workers)",
                   task$slug, task$index, task$total, length(task$window$ids), workers))
   result <- read_parallel_owned_window(stream, stream$layouts[[task$slug]], task$window, task$index,
@@ -346,12 +346,9 @@ inventory_from_owned_windows <- function(stream, dtm, config) {
     slug <- indexed$slug
     layout <- stream$layouts[[slug]]
     mine <- results[vapply(tasks, function(task) identical(task$slug, slug), logical(1))]
-    inventory <- data.table::rbindlist(lapply(mine, `[[`, "inventory"), use.names = TRUE, fill = TRUE)
+    inventory <- inventory_table(lapply(mine, `[[`, "inventory"), layout$spec)
     if (anyDuplicated(inventory$instance_id)) abort("An owned instance was measured more than once")
     if (nrow(inventory) != length(indexed$instances)) abort("Missing complete instance outputs")
-    data.table::setorder(inventory, instance_id)
-    attr(inventory, "segmentation_source") <- layout$spec$source
-    attr(inventory, "instance_dimension") <- layout$spec$instance
     inventories[[slug]] <- inventory
     audits[[slug]] <- lapply(mine, `[[`, "audit")
   }

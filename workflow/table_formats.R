@@ -25,4 +25,11 @@ write_parquet_table <- function(table, path) {
 }
 
 # data.table::fwrite writes doubles to 15 significant digits and NA as "".
-write_csv_table <- function(table, path) data.table::fwrite(table, path, sep = ",", na = "")
+# Instance IDs (exact up to 2^53, so up to 16 digits) are written as whole
+# decimal numbers instead; Parquet keeps them numeric.
+write_csv_table <- function(table, path) {
+  if ("instance_id" %in% names(table)) {
+    table <- data.table::copy(table)[, instance_id := ifelse(is.na(instance_id), NA_character_, sprintf("%.0f", instance_id))]
+  }
+  data.table::fwrite(table, path, sep = ",", na = "")
+}

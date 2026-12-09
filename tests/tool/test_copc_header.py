@@ -21,7 +21,8 @@ class CopcHeaderTests(unittest.TestCase):
         with laspy.open(FIXTURE) as reader:
             self.assertEqual(result["point_count"], reader.header.point_count)
         self.assertIn("PredInstance_FM", result["available_dimensions"])
-        self.assertIn("PROJ", result["crs_wkt"].upper())
+        self.assertEqual(len(result["crs_wkts"]), 1)
+        self.assertIn("PROJ", result["crs_wkts"][0].upper())
         self.assertLess(result["xmin"], result["xmax"])
         self.assertLess(result["zmin"], result["zmax"])
 
@@ -37,7 +38,7 @@ class CopcHeaderTests(unittest.TestCase):
             path = Path(work) / "empty-wkt.las"
             self.write_unlabelled_las(path)
             header = read_header(path)
-        self.assertIsNone(header["crs_wkt"])
+        self.assertEqual(header["crs_wkts"], [])
         self.assertEqual((header["zmin"], header["zmax"]), (4.0, 5.0))
 
     def test_invalid_bounds_are_refused(self):

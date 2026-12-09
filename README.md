@@ -47,13 +47,15 @@ Rscript exec/run.R --input merged.copc.laz --output-dir results \
   --instance-attribute PredInstance_FM --dtm terrain.tif
 ```
 
-The default `--inventory-read-mode auto` keeps memory bounded whatever the
-cloud size: one COPC file is read with `copc-owned` (8 index workers unless
-`--inventory-index-workers` says otherwise), and one plain LAS/LAZ file with
-the `sequential` scan, so it needs no COPC conversion. Several input files and
-`--enable-csp true` use the `spatial` reader, which loads whole tiles and needs
-memory in proportion to the points per tile. `run_metadata.json` records the
-reader that was used as `read_mode`.
+The input is one merged LAS/LAZ or COPC file, as Galaxy hands it over; a
+directory of files is refused. The default `--inventory-read-mode auto` keeps
+memory bounded whatever the cloud size: a COPC file is read with `copc-owned`
+(8 index workers unless `--inventory-index-workers` says otherwise), any other
+LAS/LAZ with the `sequential` scan, so it needs no COPC conversion.
+`--enable-csp true` reads the whole cloud into memory, because CSP routing
+needs it. `run_metadata.json` records the reader that was used as `read_mode`.
+`run.R --help` lists every option, grouped into common options, resources,
+reader tuning and algorithm parameters.
 
 Include the selected column count (XYZ + instance + optional
 fields) in resource estimation through `--inventory-columns` when it exceeds
@@ -134,10 +136,12 @@ NoData.
   original finite cell centre, averaging centres at the same distance. The
   cap is the horizontal distance between cell centres in metres. A hole with
   no finite centre within the cap under an inventoried point stops the run.
-- `--dtm-fill-max-distance 0` or `--dtm-fill-radius 0` restores strict mode,
-  which stops on missing terrain under an inventoried point.
-  `--dtm-fill-radius CELLS` optionally adds a smaller cap, computed from
-  the number of cells (1–16) times the smaller raster cell dimension.
+- `--dtm-fill-max-distance 0` restores strict mode, which stops on missing
+  terrain under an inventoried point.
+- Heights subtract the DTM value from point Z, both in metres. A DTM or cloud
+  CRS that declares a non-metre vertical unit, a DTM band unit other than
+  metres, or two different declared vertical datums stop the run; missing
+  vertical metadata keeps the metre assumption.
 
 The run log names the terrain lookup. When the terrain lookup
 uses estimates it also logs the number of distinct NoData cells used and the
@@ -307,9 +311,16 @@ The readers only decide how a tree's points arrive:
   Python reader decodes the window's COPC nodes and pipes each owned tree's
   points to one of `--inventory-workers` R workers; counts are checked against
   the index before anything is published. No point files are written.
-- `sequential` (one plain LAS/LAZ) and `spatial` (several files, and with CSP)
-  write the selected columns once to instance partitions (ID modulo the
-  partition count), then collect the trees of each partition in parallel.
+- `sequential` (the `auto` choice for any other LAS/LAZ) scans the file once
+  and writes the selected columns of every tree point straight to its
+  instance partition (ID modulo the partition count), then collects the trees
+  of each partition in parallel.
+
+Instance IDs must be whole numbers up to 2^53, so they stay exact in the
+float64 point transport; other IDs stop the run. A segmentation without any
+tree gets an empty inventory and a stand-summary row with `tree_count` 0; the
+run stops only when no requested segmentation has a tree. Outputs are staged
+next to the output directory and published by one rename.
 
 There are no point limits or memory guards: memory follows the grid clouds
 of the trees in flight, so enforce a container RAM cap.

@@ -15,12 +15,17 @@ def read_header(path: Path) -> dict:
     with laspy.open(path, laz_backend=laspy.LazBackend.Lazrs) as reader:
         header = reader.header
         records = list(header.vlrs) + list(header.evlrs or [])
-        wkts = [vlr.record_data_bytes().rstrip(b"\x00").decode("utf-8")
-                for vlr in records if vlr.user_id == "LASF_Projection"
-                and vlr.record_id == 2112]
-        wkts = [wkt for wkt in wkts if wkt.strip()]
-        if len(set(wkts)) > 1:
-            raise ValueError("Point cloud has conflicting WKT CRS records")
+        wkts = []
+        for vlr in records:
+            if vlr.user_id != "LASF_Projection" or vlr.record_id != 2112:
+                continue
+            try:
+                wkts.append(vlr.record_data_bytes().rstrip(b"\x00").decode("utf-8"))
+            except UnicodeDecodeError:
+                continue  # a damaged record must not hide a valid one
+        # Every non-empty WKT goes to R, which parses them and refuses only
+        # conflicting valid ones (a truncated record next to a valid one is fine).
+        wkts = list(dict.fromkeys(wkt for wkt in wkts if wkt.strip()))
         count = int(header.point_count)
         bounds = [float(header.mins[0]), float(header.maxs[0]),
                   float(header.mins[1]), float(header.maxs[1])]
@@ -33,7 +38,7 @@ def read_header(path: Path) -> dict:
             "xmin": bounds[0], "xmax": bounds[1],
             "ymin": bounds[2], "ymax": bounds[3],
             "zmin": zmin, "zmax": zmax,
-            "crs_wkt": wkts[0] if wkts else None,
+            "crs_wkts": wkts,
             "available_dimensions": list(header.point_format.dimension_names),
         }
 

@@ -153,29 +153,25 @@ check_case <- function(output, mode, csp = FALSE, read_mode = NULL) {
       stopifnot(identical(output_cloud@data[[dimension]], cloud@data[[dimension]]))
     }
   } else {
-    if (identical(metadata$read_mode, "spatial_chunks_and_instance_partitions")) {
-      stopifnot(identical(metadata$input_read_selectors, "xyz0"))
-    }
     stopifnot(all(paste0("unused_", 1:4) %in% metadata$input_dimensions_dropped))
     stopifnot(!file.exists(file.path(output, "segmented_csp.laz")))
   }
   invisible(TRUE)
 }
 
-spatial <- run_case("supplied", "supplied", chunk_size = 10, inventory_read_mode = "spatial")
-check_case(spatial, "supplied", read_mode = "spatial_chunks_and_instance_partitions")
-cat("passed supplied (spatial reader)\n")
+owned <- run_case("supplied", "supplied", chunk_size = 10, inventory_read_mode = "copc-owned")
+check_case(owned, "supplied", read_mode = "copc_owned_windows")
+cat("passed supplied (owned COPC reader)\n")
 
 # Both readers must feed the same point order into the serial inventory so
 # the bounded scan cannot change stochastic DBH measurements.
 sequential <- run_case("supplied-sequential", "supplied", chunk_size = 10, inventory_read_mode = "sequential")
 check_case(sequential, "supplied", read_mode = "sequential_scan_and_instance_partitions")
 sequential_metadata <- jsonlite::fromJSON(file.path(sequential, "run_metadata.json"))
-stopifnot(sequential_metadata$read_chunk_size_m == 10,
-          sequential_metadata$spatial_bucket_count > 0)
-stopifnot(identical(unname(tools::md5sum(file.path(spatial, "inventory.csv"))),
+stopifnot(identical(sequential_metadata$read_mode, "sequential_scan_and_instance_partitions"))
+stopifnot(identical(unname(tools::md5sum(file.path(owned, "inventory.csv"))),
                     unname(tools::md5sum(file.path(sequential, "inventory.csv")))))
-cat("passed supplied-sequential (same COPC inventory as spatial)\n")
+cat("passed supplied-sequential (same COPC inventory as the owned reader)\n")
 
 output <- run_case("generated", "generated")
 check_case(output, "generated", read_mode = "copc_owned_windows")

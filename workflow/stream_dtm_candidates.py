@@ -82,6 +82,19 @@ def worker(
     )
 
 
+def grid_workers(grid_bytes: int, requested: int, memory_bytes: float) -> int:
+    """Range workers whose dense grids, plus the parent's merged and per-file
+    grid, fit 80 % of the memory grant; no grant keeps the requested count."""
+    if not math.isfinite(memory_bytes):
+        return requested
+    budget = 0.8 * memory_bytes
+    if 3 * grid_bytes > budget:
+        raise SystemExit(f"Streaming DTM grid needs at least {3 * grid_bytes / 1024**3:.1f} GiB, "
+                         f"more than 80 % of the memory grant; use a coarser "
+                         f"--dtm-candidate-resolution or more memory")
+    return max(1, min(requested, int((budget - 2 * grid_bytes) // grid_bytes)))
+
+
 def write_candidates(
     output: Path,
     source_header: laspy.LasHeader,
@@ -223,6 +236,8 @@ def main() -> None:
     parser.add_argument("--output-resolution", type=float, default=0.2)
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--chunk-points", type=int, default=1_000_000)
+    parser.add_argument("--memory-bytes", type=float, default=math.inf,
+                        help="Memory grant; caps the dense per-worker grids before any is allocated")
     args = parser.parse_args()
     started = time.monotonic()
 
@@ -265,6 +280,10 @@ def main() -> None:
     cols = max(1, round((grid_max_x - grid_min_x) / args.candidate_resolution))
     rows = max(1, round((grid_max_y - grid_min_y) / args.candidate_resolution))
 
+    # Each range worker holds one dense float32 grid, and the parent holds
+    # the merged and the per-file grid. Fit them into 80 % of the grant or stop
+    # before allocating anything.
+    workers = grid_workers(rows * cols * 4, args.workers, args.memory_bytes)
     global_z = np.full((rows, cols), np.inf, dtype=np.float32)
     total_points = 0
     worker_peak_sum_kib = 0
@@ -284,9 +303,9 @@ def main() -> None:
         else:
             read_modes.add("parallel_laz_ranges")
             effective_workers = max(effective_workers,
-                                    min(args.workers, int(headers[file_index].point_count)))
+                                    min(workers, int(headers[file_index].point_count)))
             file_z, peak_kib, point_count = process_file(
-                input_path, file_parts, args.workers, args.chunk_points,
+                input_path, file_parts, workers, args.chunk_points,
                 grid_min_x, grid_min_y, rows, cols,
                 args.candidate_resolution)
         np.minimum(global_z, file_z, out=global_z)

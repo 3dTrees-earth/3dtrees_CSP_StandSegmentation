@@ -42,7 +42,7 @@ grid_points <- function(points, size) {
   if (!size) return(points)
   z <- if ("Zref" %in% names(points)) points$Zref else points$Z
   ord <- order(points$X, points$Y, z)
-  points[ord][!duplicated(grid_keys(points, size)[ord])]
+  take_rows(points, ord[!duplicated(grid_keys(points, size)[ord])])
 }
 
 quality_label <- function(code, dbh) {
@@ -65,6 +65,33 @@ score_values <- function(counts) {
   counts <- counts[order(-counts, as.numeric(names(counts)))]
   sprintf("[%s]", paste(sprintf('{"score":%s,"point_count":%.0f}', names(counts), counts), collapse = ","))
 }
+
+# Points that belong to a tree of this segmentation: a finite, non-negative
+# instance ID that is not one of its non-tree IDs. The mask is built from the
+# column vector, never inside data.table, so column names cannot shadow it.
+tree_points <- function(points, spec) {
+  ids <- points[[spec$instance]]
+  keep <- is.finite(ids) & ids >= 0 & !(ids %in% spec$non_tree_ids)
+  validate_instance_ids(ids[keep], spec$instance)
+  take_rows(points, keep)
+}
+
+# Rows of a data.table by a logical or integer vector, without data.table's
+# column scoping (a column named like the vector cannot replace it).
+take_rows <- function(points, rows) {
+  data.table::setDT(lapply(points, function(column) column[rows]))[]
+}
+
+# Instance IDs travel as float64: only whole numbers up to 2^53 stay exact.
+validate_instance_ids <- function(ids, instance) {
+  if (any(ids != floor(ids) | abs(ids) > 2^53)) {
+    abort(sprintf("Instance IDs of %s must be whole numbers up to 2^53", instance))
+  }
+  invisible(ids)
+}
+
+# Stable text key of an exact integer instance ID.
+instance_key <- function(id) sprintf("%.0f", id)
 
 # One upstream forest_inventory() call; returns one row per tree or NULL.
 # Upstream simplifies a one-tree result to an 8x1 frame keyed by row names.
@@ -164,7 +191,7 @@ upstream_rows <- function(points, config) {
 measure_tree <- function(points, instance, id, config) {
   data.table::setorderv(points, c("X", "Y", "Z"))
   tree_points <- nrow(points)
-  measured <- points[upstream_rows(points, config)]
+  measured <- take_rows(points, upstream_rows(points, config))
   band <- which(measured$Z > config$slice_min & measured$Z < config$slice_max)
   runs <- if (length(band) >= 3L) config$dbh_runs else 1L
   claimed <- if (tree_points >= large_tree_points) claim_cores(config$core_tokens, runs - 1L) else character()
@@ -172,7 +199,7 @@ measure_tree <- function(points, instance, id, config) {
   cores <- 1L + length(claimed)
   if (length(band) > config$geometry_k) {
     geometry <- CspStandSegmentation::add_geometry(
-      suppressMessages(suppressWarnings(lidR::LAS(as.data.frame(measured[band, .(X, Y, Z)])))),
+      suppressMessages(suppressWarnings(lidR::LAS(data.frame(X = measured$X[band], Y = measured$Y[band], Z = measured$Z[band])))),
       k = config$geometry_k, n_cores = max(config$geometry_threads, cores))@data
     for (feature in c("Planarity", "Linearity", "Verticality")) {
       values <- rep(NA_real_, nrow(measured))
@@ -181,21 +208,36 @@ measure_tree <- function(points, instance, id, config) {
     }
   }
   las <- suppressMessages(suppressWarnings(lidR::LAS(as.data.frame(measured))))
-  seed <- instance_inventory_seed(config$random_seed, instance, id)
+  # Seeds in double arithmetic: the instance hash can sit next to the integer
+  # maximum, where seed + run would overflow an R integer.
+  run_seeds <- as.integer((as.double(instance_inventory_seed(config$random_seed, instance, id)) +
+                             seq_len(runs) - 1) %% .Machine$integer.max)
   fit <- function(run) {
-    set.seed((seed + run - 1L) %% .Machine$integer.max)
-    suppressMessages(upstream_inventory(las, instance, config))
+    set.seed(run_seeds[[run]])
+    list(value = suppressMessages(upstream_inventory(las, instance, config)))
   }
-  fits <- if (cores > 1L) {
+  results <- if (cores > 1L) {
     parallel::mclapply(seq_len(runs), fit, mc.cores = cores, mc.preschedule = FALSE, mc.set.seed = FALSE)
   } else lapply(seq_len(runs), fit)
-  if (any(vapply(fits, inherits, logical(1), "try-error"))) abort(sprintf("DBH fit process failed for %s %s", instance, id))
-  slices <- lapply(fits, function(fit) if (is.null(fit)) NULL else attr(fit, "dbh_slices"))
-  fits <- data.table::rbindlist(fits, use.names = TRUE, fill = TRUE)
-  if (!nrow(fits)) {
-    record_tree_evidence(config, instance, id, seed, fits, slices, 0L, points)
+  # A killed fork returns NULL instead of its list: that is a lost run, not a
+  # failed fit, and must not shrink the vote.
+  lost <- vapply(results, function(result) is.null(result) || inherits(result, "try-error"), logical(1))
+  if (any(lost)) abort(sprintf("DBH fit process failed for %s %s (run %s)", instance, id, paste(which(lost), collapse = ", ")))
+  values <- lapply(results, `[[`, "value")
+  succeeded <- which(!vapply(values, is.null, logical(1)))
+  # Positions stay run numbers: a run whose upstream call failed keeps its row
+  # (no DBH, no quality code) so it counts in the vote and the evidence of the
+  # reported run is its own.
+  slices <- lapply(values, function(value) if (is.null(value)) NULL else attr(value, "dbh_slices"))
+  if (!length(succeeded)) {
+    # Every run failed: the evidence still lists each run, none reported.
+    record_tree_evidence(config, instance, id, run_seeds,
+                         data.table::data.table(DBH = rep(NA_real_, runs), quality_flag = NA_real_), slices, 0L, points)
     return(NULL)
   }
+  fits <- data.table::rbindlist(lapply(values, function(value) {
+    if (is.null(value)) data.table::data.table(DBH = NA_real_, quality_flag = NA_real_) else value
+  }), use.names = TRUE, fill = TRUE)
   fitted <- which(is.finite(fits$DBH))
   chosen <- if (length(fitted) * 2L > nrow(fits)) {
     fitted[order(fits$DBH[fitted])][(length(fitted) + 1L) %/% 2L]
@@ -204,12 +246,18 @@ measure_tree <- function(points, instance, id, config) {
     codes <- fits$quality_flag
     if (all(is.na(codes))) 1L else which(codes == as.numeric(names(which.max(table(codes)))))[[1L]]
   }
+  majority <- length(fitted) * 2L > nrow(fits)
   result <- fits[chosen]
-  if (!length(fitted) * 2L > nrow(fits)) result[, DBH := NA_real_]
-  result[, `:=`(Height = fits$Height[[1L]], ConvexHullArea = fits$ConvexHullArea[[1L]],
+  if (!majority) result[, DBH := NA_real_]
+  first <- succeeded[[1L]]
+  result[, `:=`(Height = fits$Height[[first]], ConvexHullArea = fits$ConvexHullArea[[first]],
                 dbh_runs = nrow(fits), dbh_runs_fitted = length(fitted),
                 dbh_spread_m = if (length(fitted)) diff(range(fits$DBH[fitted])) else NA_real_)]
-  record_tree_evidence(config, instance, id, seed, fits, slices, chosen, points)
+  # The reported run is the one whose result the row shows: the median fit,
+  # or, without a majority, the run with the reported failure code. A run
+  # that fitted a DBH the row does not report is never marked as reported.
+  reported <- if (majority || !is.finite(fits$DBH[[chosen]])) chosen else 0L
+  record_tree_evidence(config, instance, id, run_seeds, fits, slices, reported, points)
   result
 }
 
@@ -378,9 +426,26 @@ finish_tree <- function(tree, id, spec, config) {
   row
 }
 
+# Typed zero-row inventory of a segmentation without any tree: it still gets
+# its stand-summary row and manifest entry instead of failing the whole run.
+empty_inventory <- function(spec) {
+  text <- c("segmentation_source", "instance_dimension", "pred_score_values", "dbh_quality_label")
+  columns <- intersect(inventory_columns, c("segmentation_source", "instance_dimension", "instance_id", "x", "y", "z",
+                                            "dbh_m", "height_m", "convex_hull_area_m2", "point_count",
+                                            "metrics_point_count", "dbh_quality_code", "dbh_quality_label",
+                                            "dbh_runs", "dbh_runs_fitted", "dbh_spread_m", "dbh_band_points",
+                                            if (!is.null(spec$species)) c("species_id", "species_prob", "species_conflict_fraction"),
+                                            if (!is.null(spec$score)) "pred_score_values"))
+  data.table::as.data.table(stats::setNames(lapply(columns, function(column) {
+    if (column %in% text) character() else
+      if (column %in% c("dbh_quality_code", "metrics_point_count", "dbh_runs", "dbh_runs_fitted")) integer() else numeric()
+  }), columns))
+}
+
 # Rows of one segmentation, sorted by instance and labelled with it.
 inventory_table <- function(rows, spec) {
   inventory <- data.table::rbindlist(rows, use.names = TRUE, fill = TRUE)
+  if (!nrow(inventory)) inventory <- empty_inventory(spec)
   if (nrow(inventory)) data.table::setorder(inventory, instance_id)
   attr(inventory, "segmentation_source") <- spec$source
   attr(inventory, "instance_dimension") <- spec$instance
@@ -390,8 +455,8 @@ inventory_table <- function(rows, spec) {
 # Inventory of trees whose points are all in memory (the CSP path and tests).
 inventory_from_points <- function(points, spec, config, dtm = NULL, fill = NULL) {
   instance <- spec$instance
-  points <- points[is.finite(get(instance)) & get(instance) >= 0 & !(get(instance) %in% spec$non_tree_ids)]
-  if (!nrow(points)) abort(sprintf("No valid instances remain for requested dimension %s", instance))
+  points <- tree_points(points, spec)
+  if (!nrow(points)) return(inventory_table(list(), spec))
   rows <- lapply(split(points, by = instance), function(tree) {
     finish_tree(add_tree_points(new_tree(tree_frame(config, dtm, fill)), tree, spec, config),
                 tree[[instance]][[1L]], spec, config)

@@ -42,7 +42,6 @@ stopifnot(!is.null(error), grepl('does_not_exist', error), !dir.exists(missing$o
 # The CSP cloud keeps every input dimension and adds its new instance ID.
 for (generated in c(FALSE, TRUE)) {
   csp <- config
-  csp$inventory_read_mode <- 'spatial'
   csp$enable_csp <- TRUE
   if (generated) csp$dtm <- NULL
   csp$output_dir <- file.path(work, paste0('csp-', generated))
@@ -52,7 +51,7 @@ for (generated in c(FALSE, TRUE)) {
             setequal(names(output@data), c(names(cloud@data), 'PredInstance_CSP')),
             identical(output@data$unused_4, cloud@data$unused_4))
 }
-for (mode in c('copc-owned', 'sequential', 'spatial')) {
+for (mode in c('copc-owned', 'sequential')) {
   config <- parse_cli_args(c(base, '--output-dir', file.path(work, mode), '--inventory-read-mode', mode))
   run_tool(config)
   metadata <- jsonlite::fromJSON(file.path(config$output_dir, 'run_metadata.json'))

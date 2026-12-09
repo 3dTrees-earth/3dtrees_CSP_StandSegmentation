@@ -25,7 +25,15 @@ parse_non_tree_ids <- function(value) {
   unique(parsed)
 }
 
+# Working columns the tool adds to the point table; no requested dimension
+# may use them.
+# Coordinates and the stem geometry features are working columns too: they
+# are overwritten (heights above ground, geometry) before measurement.
+reserved_dimensions <- c("X", "Y", "Z", "Zref", "source_order__", "partition__",
+                         "Planarity", "Linearity", "Verticality")
+
 validate_dimension <- function(value, label) {
+  if (value %in% reserved_dimensions) abort(sprintf("Reserved dimension for %s: %s is a working column of the tool", label, value))
   if (!grepl("^[A-Za-z][A-Za-z0-9_]*$", value)) {
     abort(sprintf("%s is not a valid LAS dimension name: %s", label, value))
   }
@@ -65,23 +73,28 @@ validate_owned_config <- function(config) {
 }
 
 # COPC requires its info VLR first, right after the 375-byte LAS 1.4 header.
+# COPC is LAS 1.4 with a 375-byte header whose first VLR has user ID "copc".
+# Compared as raw bytes, so point data at that offset of an older LAS file
+# (which may contain NUL) cannot break the check.
 input_is_copc <- function(path) {
-  bytes <- readBin(path, raw(), 393L)
-  length(bytes) == 393L && identical(rawToChar(bytes[1:4]), "LASF") &&
-    identical(rawToChar(bytes[378:381]), "copc")
+  bytes <- readBin(path, raw(), 395L)
+  length(bytes) == 395L && identical(bytes[1:4], charToRaw("LASF")) &&
+    as.integer(bytes[[25L]]) == 1L && as.integer(bytes[[26L]]) == 4L &&
+    sum(as.integer(bytes[95:96]) * c(1L, 256L)) == 375L &&
+    sum(as.integer(bytes[101:104]) * 256^(0:3)) >= 1 &&
+    identical(bytes[378:393], c(charToRaw("copc"), as.raw(rep(0L, 12L)))) &&
+    sum(as.integer(bytes[394:395]) * c(1L, 256L)) == 1L
 }
 
 # Point count from the LAS public header: the 64-bit count of LAS 1.4 (offset
 # 247), else the legacy 32-bit count (offset 107). lidR's header reader stops
 # at 2^31 points, which merged TLS plots exceed.
-input_point_count <- function(files) {
-  sum(vapply(files, function(path) {
-    header <- readBin(path, raw(), 255L)
-    uint32 <- function(offset) sum(as.numeric(header[offset + 1:4]) * 256^(0:3))
-    if (length(header) >= 255L && as.integer(header[[26L]]) >= 4L) {
-      uint32(247L) + uint32(251L) * 2^32
-    } else uint32(107L)
-  }, numeric(1)))
+input_point_count <- function(input) {
+  header <- readBin(input, raw(), 255L)
+  uint32 <- function(offset) sum(as.numeric(header[offset + 1:4]) * 256^(0:3))
+  if (length(header) >= 255L && as.integer(header[[26L]]) >= 4L) {
+    uint32(247L) + uint32(251L) * 2^32
+  } else uint32(107L)
 }
 
 # Partitions slow down superlinearly at about 7 M points each (925.7 M-point
@@ -91,17 +104,17 @@ default_inventory_partitions <- function(points) {
   as.integer(min(4096, 2^ceiling(log2(wanted))))
 }
 
-# auto picks a reader whose memory does not grow with the cloud: the owned
-# COPC windows for one COPC file, one sequential scan for one LAS/LAZ file.
-# Several files and CSP segmentation keep the spatial reader.
-resolve_inventory_read_mode <- function(config, files) {
-  if (identical(config$inventory_read_mode, "auto")) {
-    config$inventory_read_mode <- if (config$enable_csp || length(files) != 1L) "spatial" else
-      if (input_is_copc(files[[1L]])) "copc-owned" else "sequential"
-    if (config$inventory_read_mode == "copc-owned") validate_owned_config(config)
+# CSP holds the whole cloud in memory; otherwise a COPC file is read by owned
+# windows and any other LAS/LAZ by one sequential scan.
+resolve_inventory_read_mode <- function(config, input) {
+  if (config$enable_csp) {
+    config$inventory_read_mode <- "in-memory"
+  } else if (identical(config$inventory_read_mode, "auto")) {
+    config$inventory_read_mode <- if (input_is_copc(input)) "copc-owned" else "sequential"
   }
+  if (config$inventory_read_mode == "copc-owned") validate_owned_config(config)
   if (is.na(config$inventory_partitions)) {
-    config$inventory_partitions <- default_inventory_partitions(input_point_count(files))
+    config$inventory_partitions <- default_inventory_partitions(input_point_count(input))
   }
   if (is.na(config$inventory_index_workers)) {
     config$inventory_index_workers <- if (config$inventory_read_mode == "copc-owned") 8L else 0L
@@ -112,142 +125,133 @@ resolve_inventory_read_mode <- function(config, files) {
   config
 }
 
+# Every option once: its config field, default, parser and help line. The
+# parser and usage() both read this table, so they cannot drift apart.
+option_number <- function(minimum = -Inf, maximum = Inf, integer = FALSE) {
+  function(value, key) parse_number(value, key, minimum, maximum, integer)
+}
+option_choice <- function(...) {
+  allowed <- c(...)
+  wording <- if (length(allowed) == 2L) paste(allowed, collapse = " or ") else
+    paste0(paste(allowed[-length(allowed)], collapse = ", "), ", or ", allowed[[length(allowed)]])
+  function(value, key) {
+    if (!value %in% allowed) abort(sprintf("%s must be %s", key, wording))
+    value
+  }
+}
+option_text <- function(value, key) value
+option_bool <- function(value, key) parse_bool(value, key)
+
+option <- function(flag, field, default, parse, argument, help, group = "Common options") {
+  list(flag = flag, field = field, default = default, parse = parse, argument = argument, help = help, group = group)
+}
+
+cli_options <- list(
+  option("--input", "input", NULL, option_text, "FILE", "One merged LAS/LAZ or COPC point cloud"),
+  option("--output-dir", "output_dir", NULL, option_text, "DIR", "New or empty output directory"),
+  option("--inventory-attributes", "inventory_attributes", character(), function(value, key) {
+    values <- trimws(strsplit(value, ",", fixed = TRUE)[[1L]])
+    if (!length(values) || any(!nzchar(values)) || endsWith(value, ",")) abort("--inventory-attributes requires dimension names")
+    vapply(values, validate_dimension, character(1), label = "Inventory attribute", USE.NAMES = FALSE)
+  }, "LIST", "Additional numeric LAS attributes (comma-separated; default: none)"),
+  option("--enable-csp", "enable_csp", FALSE, option_bool, "true|false", "Create PredInstance_CSP (default: false)"),
+  option("--seed-mode", "seed_mode", "automatic", option_choice("automatic", "supplied"), "automatic|supplied", "CSP seed source (default: automatic)"),
+  option("--seed-file", "seed_file", NULL, option_text, "TSV", "X/Y/Z/TreeID table for supplied seeds"),
+  option("--dtm", "dtm", NULL, option_text, "GEOTIFF", "Use this DTM; otherwise generate one"),
+  option("--dtm-crs-local-ok", "dtm_crs_local_ok", FALSE, option_bool, "true|false",
+         "Treat a projected metre DTM as already in the local cloud frame (default: false)"),
+  option("--dtm-lookup", "dtm_lookup", "bilinear", option_choice("nearest", "bilinear"), "bilinear|nearest", "Terrain sampling (default: bilinear)"),
+  option("--dtm-fill-max-distance", "dtm_fill_max_distance", 5, option_number(0), "METRES",
+         "Fill DTM NoData under points from cells within this distance (default: 5; 0 = strict)"),
+  option("--dtm-resolution", "dtm_resolution", 0.2, option_number(0.001), "METRES", "Generated DTM cell size (default: 0.2)"),
+  option("--random-seed", "random_seed", 42L, option_number(0, .Machine$integer.max, TRUE), "INTEGER", "RANSAC seed (default: 42)"),
+  option("--dbh-evidence", "dbh_evidence", TRUE, option_bool, "true|false", "Fill dbh_fits, dbh_slices and crown_hull (default: true)"),
+  option("--debug-outputs", "debug_outputs", FALSE, option_bool, "true|false",
+         "Also write manifest.json, run_metadata.json, resource_summary.json and instance_index.json (default: false)"),
+  option("--scratch-dir", "scratch_dir", NULL, option_text, "DIR", "Intermediate files (default: $TMPDIR, else next to output)"),
+
+  option("--dtm-workers", "dtm_workers", 10L, option_number(1, 256, TRUE), "INTEGER", "Parallel DTM tiles (default: 10)", "Resources"),
+  option("--inventory-workers", "inventory_workers", 1L, option_number(1, 20, TRUE), "INTEGER", "Parallel inventory workers (default: 1)", "Resources"),
+  option("--routing-workers", "routing_workers", 1L, option_number(1, 256, TRUE), "INTEGER", "CSP routing workers (default: 1)", "Resources"),
+  option("--geometry-threads", "geometry_threads", 1L, option_number(1, 256, TRUE), "INTEGER", "Geometry threads (default: 1)", "Resources"),
+
+  option("--read-chunk-size", "read_chunk_size", 300, option_number(1), "METRES", "DTM tile size (default: 300)", "Reader tuning"),
+  option("--chunk-buffer", "chunk_buffer", 5, option_number(0), "METRES", "DTM tile buffer (default: 5)", "Reader tuning"),
+  option("--dtm-strategy", "dtm_strategy", "auto", option_choice("auto", "spatial", "streaming"), "auto|spatial|streaming",
+         "DTM from tiles or from streamed ground candidates (default: auto)", "Reader tuning"),
+  option("--dtm-candidate-resolution", "dtm_candidate_resolution", 0.1, option_number(0.001), "METRES",
+         "Streaming low-surface grid (default: 0.1)", "Reader tuning"),
+  option("--dtm-streaming-threshold", "dtm_streaming_threshold", 50000000L, option_number(1, Inf, TRUE), "POINTS",
+         "Points from which auto streams the DTM (default: 50000000)", "Reader tuning"),
+  option("--inventory-read-mode", "inventory_read_mode", "auto", option_choice("auto", "sequential", "copc-owned"),
+         "auto|sequential|copc-owned", "Inventory reader (default: auto: copc-owned for COPC, else sequential)", "Reader tuning"),
+  option("--inventory-partitions", "inventory_partitions", NA_integer_, option_number(1, 4096, TRUE), "COUNT",
+         "Sequential reader partitions (default: about 3 M points each, a power of two from 64 to 4096)", "Reader tuning"),
+  option("--inventory-index-workers", "inventory_index_workers", NA_integer_, option_number(0, 8, TRUE), "COUNT",
+         "COPC index workers (0..8; default: 8 for COPC, else 0)", "Reader tuning"),
+  option("--inventory-index-queue-mb", "inventory_index_queue_mb", 256L, option_number(32, 1024, TRUE), "MIB",
+         "Compressed COPC index queue (default: 256)", "Reader tuning"),
+  option("--inventory-core-size", "inventory_core_size", 50, option_number(0.001), "METRES", "Owned COPC core width (default: 50)", "Reader tuning"),
+  option("--inventory-buffer", "inventory_buffer", 20, option_number(0), "METRES", "Owned COPC window initial buffer (default: 20)", "Reader tuning"),
+  option("--inventory-batch-points", "inventory_batch_points", 2000000L, option_number(1, 10000000, TRUE), "COUNT",
+         "Max COPC node batch (default: 2000000)", "Reader tuning"),
+  option("--inventory-prefetch-mb", "inventory_prefetch_mb", 256L, option_number(1, 16384, TRUE), "MIB",
+         "Shared in-memory queue (default: 256)", "Reader tuning"),
+  option("--inventory-decode-threads", "inventory_decode_threads", 4L, option_number(1, 19, TRUE), "COUNT",
+         "COPC decoder processes (default: 4)", "Reader tuning"),
+
+  option("--voxel-resolution", "voxel_resolution", 0.3, option_number(0.001), "METRES", "CSP routing voxel (default: 0.3)", "Algorithm"),
+  option("--geometry-k", "geometry_k", 10L, option_number(1, 1000, TRUE), "INTEGER", "Geometry neighbours (default: 10)", "Algorithm"),
+  option("--verticality-weight", "verticality_weight", 0, option_number(0, 1), "NUMBER", "CSP V_w (default: 0)", "Algorithm"),
+  option("--linearity-weight", "linearity_weight", 0, option_number(0, 1), "NUMBER", "CSP L_w (default: 0)", "Algorithm"),
+  option("--sphericity-weight", "sphericity_weight", 0, option_number(0, 1), "NUMBER", "CSP S_w (default: 0)", "Algorithm"),
+  option("--seed-resolution", "seed_resolution", 0.1, option_number(0.001), "METRES", "Raster seed cell size (default: 0.1)", "Algorithm"),
+  option("--seed-z-min", "seed_z_min", 0.5, option_number(), "METRES", "Seed slice minimum (default: 0.5)", "Algorithm"),
+  option("--seed-z-max", "seed_z_max", 2, option_number(), "METRES", "Seed slice maximum (default: 2)", "Algorithm"),
+  option("--seed-quantile", "seed_quantile", 0.975, option_number(0, 1), "NUMBER", "Seed density quantile (default: 0.975)", "Algorithm"),
+  option("--seed-eps", "seed_eps", 0.2, option_number(0.001), "METRES", "Seed clustering radius (default: 0.2)", "Algorithm"),
+  option("--slice-min", "slice_min", 0.3, option_number(0), "METRES", "Inventory slice minimum (default: 0.3)", "Algorithm"),
+  option("--slice-max", "slice_max", 4, option_number(0), "METRES", "Inventory slice maximum (default: 4)", "Algorithm"),
+  option("--slice-increment", "slice_increment", 0.2, option_number(0.001), "METRES", "Inventory slice step (default: 0.2)", "Algorithm"),
+  option("--slice-width", "slice_width", 0.1, option_number(0.001), "METRES", "Inventory slice width (default: 0.1)", "Algorithm"),
+  option("--max-dbh", "max_dbh", 1, option_number(0.001), "METRES", "Maximum accepted DBH (default: 1)", "Algorithm"),
+  option("--dbh-runs", "dbh_runs", 5L, option_number(1, 99, TRUE), "N", "Upstream DBH fits per tree; the median is reported (default: 5)", "Algorithm"),
+  option("--metrics-grid", "metrics_grid", 0.01, option_number(0, 1), "METRES",
+         "DBH, height, crown and position use the first point per tree and grid cell; 0 = every point (default: 0.01)", "Algorithm")
+)
+
+# Options that describe the segmentation named by the preceding
+# --instance-attribute, with the spec field each one sets.
+segmentation_options <- list(
+  "--species-attribute" = list(field = "species", argument = "NAME",
+                               help = "Species ID dimension (e.g. species_id_FM; optional)"),
+  "--species-probability-attribute" = list(field = "species_prob", argument = "NAME",
+                                           help = "Species probability dimension (e.g. species_prob_FM; with species)"),
+  "--species-names" = list(field = "names_list", argument = "detailview|none|FILE",
+                           help = "Names for its species IDs (default: detailview, DetailView's 33 classes)"),
+  "--score-attribute" = list(field = "score", argument = "NAME", help = "Prediction score dimension (e.g. PredScore_FM)"),
+  "--non-tree-ids" = list(field = "non_tree_ids", argument = "IDS", help = "IDs that are not trees, comma-separated (default: 0)")
+)
+
 usage <- function() {
-  paste(
-    "Usage: run.R --input MERGED.(copc.)laz --output-dir DIR [options]",
-    "",
-    "Common options:",
-    "  --instance-attribute NAME          Instance attribute of an existing segmentation; repeat",
-    "                                     for each segmentation (e.g. PredInstance_FM)",
-    "  --species-attribute NAME           Species attribute of the preceding instance attribute",
-    "                                     (e.g. species_id_FM; optional)",
-    "  --species-probability-attribute NAME  Species probability attribute of the preceding",
-    "                                     instance attribute (e.g. species_prob_FM; with species)",
-    "  --species-names detailview|none|FILE  Names for the preceding segmentation's species IDs",
-    "                                     (default: detailview, DetailView's 33 classes; FILE: CSV/TSV",
-    "                                     with species_id and scientific_name or species)",
-    "  --score-attribute NAME             Prediction score attribute of the preceding instance",
-    "                                     attribute (e.g. PredScore_FM; optional)",
-    "  --non-tree-ids IDS                 IDs of the preceding instance attribute that are not",
-    "                                     trees, comma-separated (default: 0)",
-    "  --inventory-attributes LIST        Additional numeric LAS attributes (comma-separated; default: none)",
-    "  --enable-csp true|false             Create PredInstance_CSP (default: false)",
-    "  --seed-mode automatic|supplied     CSP seed source (default: automatic)",
-    "  --seed-file TSV                    X/Y/Z/TreeID table for supplied seeds",
-    "  --dtm GEOTIFF                      Use this DTM; otherwise generate one",
-    "  --dtm-crs-local-ok true|false      Treat a projected metre DTM as already in the local cloud frame (default: false)",
-    "  --dtm-lookup bilinear|nearest      Terrain sampling (default: bilinear)",
-    "  --dtm-fill-max-distance METRES    Fill NoData under points within this distance (default: 5, 0 disables)",
-    "  --dtm-fill-radius CELLS           Optional additional fill cap, 0–16 cells (0 disables fill)",
-    "  --dtm-resolution METRES            DTM cell size (default: 0.2)",
-    "  --read-chunk-size METRES            Spatial DTM/inventory tile size (default: 300)",
-    "  --chunk-buffer METRES               DTM chunk buffer (default: 5)",
-    "  --dtm-workers INTEGER                Parallel DTM workers (default: 10)",
-    "  --dtm-strategy auto|spatial|streaming DTM read strategy (default: auto)",
-    "  --dtm-candidate-resolution METRES   Streaming low-surface grid (default: 0.1)",
-    "  --dtm-streaming-threshold POINTS    Auto threshold (default: 50000000)",
-    "  --inventory-partitions COUNT        Disk-backed instance partitions (default: about 3 M",
-    "                                     points each, a power of two from 64 to 4096)",
-    "  --inventory-read-mode auto|spatial|sequential|copc-owned  Inventory reader (default: auto:",
-    "                                     copc-owned for one COPC file, sequential for one LAS/LAZ",
-    "                                     file, spatial for several files or with --enable-csp)",
-    "  --inventory-index-workers COUNT    COPC index workers (0: legacy; 1..8; default: 8 with",
-    "                                     copc-owned, else 0)",
-    "  --inventory-index-queue-mb MIB      Compressed index queue (32..1024; default: 256)",
-    "  --inventory-core-size METRES        Owned core width (default: 50)",
-    "  --inventory-buffer METRES           Owned window initial buffer (default: 20)",
-    "  --inventory-batch-points COUNT      Max COPC node batch (default: 1000000)",
-    "  --inventory-prefetch-mb MIB         Shared in-memory queue (default: 256; max: 16384)",
-    "  --inventory-decode-threads COUNT    COPC decode threads per worker (default: 4)",
-    "  --inventory-workers INTEGER         Parallel instance partitions (default: 1)",
-    "  --random-seed INTEGER              RANSAC seed (default: 42)",
-    "",
-    "Fine-tuning options:",
-    "  --routing-workers INTEGER          CSP routing workers (default: 1)",
-    "  --geometry-threads INTEGER         Geometry threads (default: 1)",
-    "  --voxel-resolution METRES          CSP routing voxel (default: 0.3)",
-    "  --geometry-k INTEGER               Geometry neighbours (default: 10)",
-    "  --verticality-weight NUMBER        CSP V_w (default: 0)",
-    "  --linearity-weight NUMBER          CSP L_w (default: 0)",
-    "  --sphericity-weight NUMBER         CSP S_w (default: 0)",
-    "  --seed-resolution METRES           Raster seed cell size (default: 0.1)",
-    "  --seed-z-min METRES                Seed slice minimum (default: 0.5)",
-    "  --seed-z-max METRES                Seed slice maximum (default: 2)",
-    "  --seed-quantile NUMBER             Seed density quantile (default: 0.975)",
-    "  --seed-eps METRES                  Seed clustering radius (default: 0.2)",
-    "  --slice-min METRES                 Inventory slice minimum (default: 0.3)",
-    "  --slice-max METRES                 Inventory slice maximum (default: 4)",
-    "  --slice-increment METRES           Inventory slice step (default: 0.2)",
-    "  --slice-width METRES               Inventory slice width (default: 0.1)",
-    "  --max-dbh METRES                   Maximum accepted DBH (default: 1)",
-    "  --dbh-runs N                       Upstream DBH fits per tree; the median is reported (default: 5)",
-    "  --metrics-grid METRES              DBH, height, crown and position use the first point per tree",
-    "                                     in each grid cell; point count, species and FM fields use",
-    "                                     every point; 0 measures every point (default: 0.01)",
-    "  --dbh-evidence true|false          Fill dbh_fits, dbh_slices and crown_hull (default: true)",
-    "  --debug-outputs true|false         Also write manifest.json, run_metadata.json,",
-    "                                     resource_summary.json and instance_index.json (default: false).",
-    "                                     Terrain fills always record statistics in run_metadata.json.",
-    "  --scratch-dir DIR                  Intermediate files (default: $TMPDIR, else next to output)",
-    sep = "\n"
-  )
+  line <- function(flag, argument, help) sprintf("  %-46s %s", paste(flag, argument), help)
+  segmentation <- c("Segmentations (repeat per instance dimension):",
+                    line("--instance-attribute", "NAME", "Instance dimension (e.g. PredInstance_FM)"),
+                    unlist(Map(function(flag, entry) line(paste(" ", flag), entry$argument, entry$help),
+                               names(segmentation_options), segmentation_options), use.names = FALSE))
+  groups <- unique(vapply(cli_options, `[[`, character(1), "group"))
+  sections <- lapply(groups, function(group) {
+    entries <- Filter(function(entry) identical(entry$group, group), cli_options)
+    c("", paste0(group, ":"), vapply(entries, function(entry) line(entry$flag, entry$argument, entry$help), character(1)))
+  })
+  paste(c("Usage: run.R --input FILE --output-dir DIR --instance-attribute NAME [options]", "",
+          segmentation, unlist(sections)), collapse = "\n")
 }
 
 parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
-  config <- list(
-    input = NULL,
-    output_dir = NULL,
-    segmentation_specs = list(),
-    inventory_attributes = character(),
-    enable_csp = FALSE,
-    seed_mode = "automatic",
-    seed_file = NULL,
-    dtm = NULL,
-    dtm_crs_local_ok = FALSE,
-    dtm_lookup = "bilinear",
-    dtm_fill_radius = NULL,
-    dtm_fill_max_distance = 5,
-    dtm_resolution = 0.2,
-    read_chunk_size = 300,
-    chunk_buffer = 5,
-    dtm_workers = 10L,
-    dtm_strategy = "auto",
-    dtm_candidate_resolution = 0.1,
-    dtm_streaming_threshold = 50000000L,
-    inventory_partitions = NA_integer_,
-    inventory_read_mode = "auto",
-    inventory_workers = 1L,
-    inventory_index_workers = NA_integer_,
-    inventory_index_queue_mb = 256L,
-    inventory_core_size = 50,
-    inventory_buffer = 20,
-    inventory_batch_points = 2000000L,
-    inventory_decode_threads = 4L,
-    inventory_prefetch_mb = 256L,
-    random_seed = 42L,
-    routing_workers = 1L,
-    geometry_threads = 1L,
-    voxel_resolution = 0.3,
-    geometry_k = 10L,
-    verticality_weight = 0,
-    linearity_weight = 0,
-    sphericity_weight = 0,
-    seed_resolution = 0.1,
-    seed_z_min = 0.5,
-    seed_z_max = 2,
-    seed_quantile = 0.975,
-    seed_eps = 0.2,
-    slice_min = 0.3,
-    slice_max = 4,
-    slice_increment = 0.2,
-    slice_width = 0.1,
-    max_dbh = 1,
-    dbh_runs = 5L,
-    metrics_grid = 0.01,
-    dbh_evidence = TRUE,
-    debug_outputs = FALSE,
-    scratch_dir = NULL
-  )
+  config <- stats::setNames(lapply(cli_options, `[[`, "default"), vapply(cli_options, `[[`, character(1), "field"))
+  config$segmentation_specs <- list()
+  by_flag <- stats::setNames(cli_options, vapply(cli_options, `[[`, character(1), "flag"))
 
   if (any(args %in% c("--help", "-h"))) {
     cat(usage(), "\n")
@@ -270,82 +274,21 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     value <- args[[i + 1L]]
     i <- i + 2L
 
-    if (key == "--input") config$input <- value
-    else if (key == "--output-dir") config$output_dir <- value
-    else if (key == "--instance-attribute") segmentations[[length(segmentations) + 1L]] <- list(instance = value)
-    else if (key == "--species-attribute") set_option("species", key, value)
-    else if (key == "--species-probability-attribute") set_option("species_prob", key, value)
-    else if (key == "--species-names") set_option("names_list", key, value)
-    else if (key == "--score-attribute") set_option("score", key, value)
-    else if (key == "--non-tree-ids") set_option("non_tree_ids", key, parse_non_tree_ids(value))
-    else if (key == "--inventory-attributes") {
-      values <- trimws(strsplit(value, ",", fixed = TRUE)[[1L]])
-      if (!length(values) || any(!nzchar(values)) || endsWith(value, ",")) abort("--inventory-attributes requires dimension names")
-      values <- vapply(values, validate_dimension, character(1), label = "Inventory attribute", USE.NAMES = FALSE)
-      if (any(values %in% c("Zref", "source_order__"))) abort("Reserved inventory attribute")
-      config$inventory_attributes <- unique(c(config$inventory_attributes, values))
-    }
-    else if (key == "--enable-csp") config$enable_csp <- parse_bool(value, key)
-    else if (key == "--seed-mode") config$seed_mode <- value
-    else if (key == "--seed-file") config$seed_file <- value
-    else if (key == "--dtm") config$dtm <- value
-    else if (key == "--dtm-crs-local-ok") config$dtm_crs_local_ok <- parse_bool(value, key)
-    else if (key == "--dtm-lookup") config$dtm_lookup <- value
-    else if (key == "--dtm-fill-max-distance") config$dtm_fill_max_distance <- parse_number(value, key, 0)
-    else if (key == "--dtm-fill-radius") config$dtm_fill_radius <- parse_number(value, key, 0, 16, TRUE)
-    else if (key == "--dtm-resolution") config$dtm_resolution <- parse_number(value, key, 0.001)
-    else if (key == "--read-chunk-size") config$read_chunk_size <- parse_number(value, key, 1)
-    else if (key == "--chunk-buffer") config$chunk_buffer <- parse_number(value, key, 0)
-    else if (key == "--dtm-workers") config$dtm_workers <- parse_number(value, key, 1, 256, TRUE)
-    else if (key == "--dtm-strategy") config$dtm_strategy <- value
-    else if (key == "--dtm-candidate-resolution") config$dtm_candidate_resolution <- parse_number(value, key, 0.001)
-    else if (key == "--dtm-streaming-threshold") config$dtm_streaming_threshold <- parse_number(value, key, 1, Inf, TRUE)
-    else if (key == "--inventory-partitions") config$inventory_partitions <- parse_number(value, key, 1, 4096, TRUE)
-    else if (key == "--inventory-read-mode") config$inventory_read_mode <- value
-    else if (key == "--inventory-workers") config$inventory_workers <- parse_number(value, key, 1, 20, TRUE)
-    else if (key == "--inventory-index-workers") config$inventory_index_workers <- parse_number(value, key, 0, 8, TRUE)
-    else if (key == "--inventory-index-queue-mb") config$inventory_index_queue_mb <- parse_number(value, key, 32, 1024, TRUE)
-    else if (key == "--inventory-core-size") config$inventory_core_size <- parse_number(value, key, 0.001)
-    else if (key == "--inventory-buffer") config$inventory_buffer <- parse_number(value, key, 0)
-    else if (key == "--inventory-batch-points") config$inventory_batch_points <- parse_number(value, key, 1, 10000000, TRUE)
-    else if (key == "--inventory-prefetch-mb") config$inventory_prefetch_mb <- parse_number(value, key, 1, 16384, TRUE)
-    else if (key == "--inventory-decode-threads") config$inventory_decode_threads <- parse_number(value, key, 1, 19, TRUE)
-    else if (key == "--random-seed") config$random_seed <- parse_number(value, key, 0, .Machine$integer.max, TRUE)
-    else if (key == "--routing-workers") config$routing_workers <- parse_number(value, key, 1, 256, TRUE)
-    else if (key == "--geometry-threads") config$geometry_threads <- parse_number(value, key, 1, 256, TRUE)
-    else if (key == "--voxel-resolution") config$voxel_resolution <- parse_number(value, key, 0.001)
-    else if (key == "--geometry-k") config$geometry_k <- parse_number(value, key, 1, 1000, TRUE)
-    else if (key == "--metrics-grid") config$metrics_grid <- parse_number(value, key, 0, 1)
-    else if (key == "--verticality-weight") config$verticality_weight <- parse_number(value, key, 0, 1)
-    else if (key == "--linearity-weight") config$linearity_weight <- parse_number(value, key, 0, 1)
-    else if (key == "--sphericity-weight") config$sphericity_weight <- parse_number(value, key, 0, 1)
-    else if (key == "--seed-resolution") config$seed_resolution <- parse_number(value, key, 0.001)
-    else if (key == "--seed-z-min") config$seed_z_min <- parse_number(value, key)
-    else if (key == "--seed-z-max") config$seed_z_max <- parse_number(value, key)
-    else if (key == "--seed-quantile") config$seed_quantile <- parse_number(value, key, 0, 1)
-    else if (key == "--seed-eps") config$seed_eps <- parse_number(value, key, 0.001)
-    else if (key == "--slice-min") config$slice_min <- parse_number(value, key, 0)
-    else if (key == "--slice-max") config$slice_max <- parse_number(value, key, 0)
-    else if (key == "--slice-increment") config$slice_increment <- parse_number(value, key, 0.001)
-    else if (key == "--slice-width") config$slice_width <- parse_number(value, key, 0.001)
-    else if (key == "--max-dbh") config$max_dbh <- parse_number(value, key, 0.001)
-    else if (key == "--dbh-runs") config$dbh_runs <- parse_number(value, key, 1, 99, TRUE)
-    else if (key == "--dbh-evidence") config$dbh_evidence <- parse_bool(value, key)
-    else if (key == "--debug-outputs") config$debug_outputs <- parse_bool(value, key)
-    else if (key == "--scratch-dir") config$scratch_dir <- value
-    else abort(sprintf("Unknown option: %s", key))
+    if (key == "--instance-attribute") {
+      segmentations[[length(segmentations) + 1L]] <- list(instance = value)
+    } else if (key %in% names(segmentation_options)) {
+      field <- segmentation_options[[key]]$field
+      set_option(field, key, if (field == "non_tree_ids") parse_non_tree_ids(value) else value)
+    } else if (key %in% names(by_flag)) {
+      entry <- by_flag[[key]]
+      parsed <- entry$parse(value, key)
+      config[[entry$field]] <- if (entry$field == "inventory_attributes") unique(c(config[[entry$field]], parsed)) else parsed
+    } else abort(sprintf("Unknown option: %s", key))
   }
 
   if (is.null(config$input)) abort("--input is required")
   if (is.null(config$output_dir)) abort("--output-dir is required")
-  if (!config$dtm_lookup %in% c("nearest", "bilinear")) abort("--dtm-lookup must be nearest or bilinear")
   if (!is.finite(config$dtm_fill_max_distance)) abort("--dtm-fill-max-distance must be finite")
-  if (!config$dtm_strategy %in% c("auto", "spatial", "streaming")) {
-    abort("--dtm-strategy must be auto, spatial, or streaming")
-  }
-  if (!config$inventory_read_mode %in% c("auto", "spatial", "sequential", "copc-owned")) {
-    abort("--inventory-read-mode must be auto, spatial, sequential, or copc-owned")
-  }
   if (isTRUE(config$inventory_index_workers > 0L) &&
       !config$inventory_read_mode %in% c("auto", "copc-owned")) {
     abort("--inventory-index-workers requires --inventory-read-mode copc-owned")
@@ -354,7 +297,6 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
   if (config$dtm_candidate_resolution > config$dtm_resolution) {
     abort("--dtm-candidate-resolution may not exceed --dtm-resolution")
   }
-  if (!config$seed_mode %in% c("automatic", "supplied")) abort("--seed-mode must be automatic or supplied")
   if (config$enable_csp && config$seed_mode == "supplied" && is.null(config$seed_file)) {
     abort("--seed-file is required when --seed-mode supplied")
   }
@@ -364,8 +306,10 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
     abort("--slice-width may not exceed half of --slice-increment")
   }
   config$segmentation_specs <- lapply(segmentations, function(value) {
-    spec <- segmentation_spec(value$instance, value$species, value$species_prob, value$score,
-                              if (is.null(value$non_tree_ids)) 0 else value$non_tree_ids,
+    # [[ ]] matches exactly: value$species would return species_prob when
+    # only a probability dimension was given.
+    spec <- segmentation_spec(value[["instance"]], value[["species"]], value[["species_prob"]], value[["score"]],
+                              if (is.null(value[["non_tree_ids"]])) 0 else value[["non_tree_ids"]],
                               value[["names_list"]])
     spec$attributes <- config$inventory_attributes
     spec
@@ -376,8 +320,8 @@ parse_cli_args <- function(args = commandArgs(trailingOnly = TRUE)) {
   if (any(!nzchar(sources)) || anyDuplicated(sources)) {
     abort("Each segmentation must have a distinct, non-empty output source name")
   }
-  if (config$enable_csp && "PredInstance_CSP" %in% dimensions) {
-    abort("Do not supply PredInstance_CSP when CSP is enabled; the tool creates it")
+  if (config$enable_csp && ("PredInstance_CSP" %in% dimensions || "CSP" %in% sources)) {
+    abort("Do not supply PredInstance_CSP or CSP when CSP is enabled; the tool creates them")
   }
   if (!config$enable_csp && !length(config$segmentation_specs)) {
     abort("Provide at least one --instance-attribute or enable CSP")

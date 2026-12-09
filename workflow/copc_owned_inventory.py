@@ -28,6 +28,7 @@ from laspy.copc import Bounds, CopcReader, HierarchyPage
 import numpy as np
 
 from stream_inventory_partitions import decompression_groups, update_hull, requested_dimensions
+from copc_parallel_index import check_node
 
 
 
@@ -97,6 +98,7 @@ def iter_batches(reader, bounds, batch_points, audit):
     for node in hierarchy_nodes(reader, bounds):
         if node.byte_size <= 0 or node.offset < 0:
             raise ValueError("Invalid COPC data range")
+        check_node(node.offset, node.byte_size, node.point_count, reader.header.point_format.size)
         if batch and (count + node.point_count > limit or len(batch) >= 4096 or
                       compressed_bytes + node.byte_size > 256 * 1024**2):
             yield decode(batch, count)
@@ -329,7 +331,7 @@ def parallel_owned_batches(reader, bounds, config, columns, dimension_names, ins
     pending = deque()
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"),
                              initializer=initialize_decoder, initargs=initialization) as pool:
-        for batch, count, size in batches(nodes, limit):
+        for batch, count, size in batches(nodes, limit, point_size=reader.header.point_format.size):
             while len(pending) >= workers:
                 yield pending.popleft().result()
             payload, table = read_batch(reader.source, batch, size)
@@ -404,8 +406,12 @@ def main():
     parser.add_argument("--window", type=int)
     parser.add_argument("--audit", type=Path)
     parser.add_argument("--groups", type=Path)
+    parser.add_argument("--decode-workers", type=int,
+                        help="Decoder processes for this window; overrides the config's shared pool size")
     args = parser.parse_args()
     config = json.loads(args.config.read_text())
+    if args.decode_workers is not None:
+        config["decode_workers"] = max(1, args.decode_workers)
     if args.action == "index":
         result = build_index(config)
         args.index.write_text(json.dumps(result, allow_nan=False) + "\n")

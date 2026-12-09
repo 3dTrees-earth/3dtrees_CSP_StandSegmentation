@@ -77,19 +77,17 @@ dtm_config <- parse_cli_args(c(
   "--instance-attribute", "PredInstance_SAT", "--dtm", "terrain.tif"
 ))
 stopifnot(identical(dtm_config$dtm, "terrain.tif"), identical(dtm_config$dtm_lookup, "bilinear"),
-          is.null(dtm_config$dtm_fill_radius), identical(dtm_config$dtm_fill_max_distance, 5),
+          identical(dtm_config$dtm_fill_max_distance, 5),
           identical(dtm_config$dtm_crs_local_ok, FALSE))
 dtm_args <- c("--input", "merged.copc.laz", "--output-dir", "output",
               "--instance-attribute", "PredInstance_SAT", "--dtm", "terrain.tif")
 opt_in <- parse_cli_args(c(dtm_args, "--dtm-crs-local-ok", "true", "--dtm-lookup", "bilinear",
-                           "--dtm-fill-radius", "16", "--dtm-fill-max-distance", "2.5"))
+                           "--dtm-fill-max-distance", "2.5"))
 stopifnot(isTRUE(opt_in$dtm_crs_local_ok), identical(opt_in$dtm_lookup, "bilinear"),
-          identical(opt_in$dtm_fill_radius, 16L), identical(opt_in$dtm_fill_max_distance, 2.5))
+          identical(opt_in$dtm_fill_max_distance, 2.5))
 expect_error(parse_cli_args(c(dtm_args, "--dtm-crs-local-ok", "maybe")), "dtm-crs-local-ok")
 expect_error(parse_cli_args(c(dtm_args, "--dtm-lookup", "cubic")), "dtm-lookup")
-for (radius in c("-1", "17", "1.5")) {
-  expect_error(parse_cli_args(c(dtm_args, "--dtm-fill-radius", radius)), "dtm-fill-radius")
-}
+expect_error(parse_cli_args(c(dtm_args, "--dtm-fill-radius", "1")), "Unknown option")
 for (distance in c("-1", "Inf", "NaN")) {
   expect_error(parse_cli_args(c(dtm_args, "--dtm-fill-max-distance", distance)), "dtm-fill-max-distance")
 }
@@ -261,12 +259,13 @@ explicit_partitions <- parse_cli_args(c("--input", copc, "--output-dir", "out", 
 stopifnot(resolve_inventory_read_mode(explicit_partitions, copc)$inventory_partitions == 16L)
 sequential <- resolve_inventory_read_mode(auto, plain)
 stopifnot(identical(sequential$inventory_read_mode, "sequential"), sequential$inventory_index_workers == 0L)
-stopifnot(identical(resolve_inventory_read_mode(auto, c(plain, plain))$inventory_read_mode, "spatial"))
 csp_auto <- parse_cli_args(c("--input", copc, "--output-dir", "out", "--enable-csp", "true"))
-stopifnot(identical(resolve_inventory_read_mode(csp_auto, copc)$inventory_read_mode, "spatial"))
+stopifnot(identical(resolve_inventory_read_mode(csp_auto, copc)$inventory_read_mode, "in-memory"))
+expect_error(parse_cli_args(c("--input", copc, "--output-dir", "out", "--instance-attribute", "PredInstance_FM",
+                              "--inventory-read-mode", "spatial")), "auto, sequential, or copc-owned")
 explicit <- parse_cli_args(c("--input", copc, "--output-dir", "out", "--instance-attribute", "PredInstance_FM",
-                             "--inventory-read-mode", "spatial"))
-stopifnot(identical(resolve_inventory_read_mode(explicit, copc)$inventory_read_mode, "spatial"))
+                             "--inventory-read-mode", "sequential"))
+stopifnot(identical(resolve_inventory_read_mode(explicit, copc)$inventory_read_mode, "sequential"))
 indexed <- parse_cli_args(c("--input", plain, "--output-dir", "out", "--instance-attribute", "PredInstance_FM",
                             "--inventory-index-workers", "4"))
 expect_error(resolve_inventory_read_mode(indexed, plain), "requires a COPC input")

@@ -13,14 +13,28 @@ from collections import OrderedDict
 import json
 from pathlib import Path
 import resource
-import shutil
 import time
 
 import laspy
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 
-MAX_TRACKED_INSTANCE_IDS = 1_000_000
+# Instance IDs travel as float64: only whole numbers up to 2**53 stay exact.
+MAX_EXACT_ID = 2**53
+
+
+def exact_instance_ids(values: np.ndarray, name: str) -> np.ndarray:
+    """Float64 IDs, refusing native values that float64 cannot keep exact."""
+    native = np.asarray(values)
+    if native.dtype.kind in "iu":
+        if native.size and native.max() > MAX_EXACT_ID:
+            raise ValueError(f"Instance IDs of {name} exceed 2**53 and cannot be kept exact")
+        return native.astype(np.float64)
+    ids = native.astype(np.float64)
+    finite = ids[np.isfinite(ids)]
+    if np.any(finite != np.floor(finite)) or np.any(np.abs(finite) > MAX_EXACT_ID):
+        raise ValueError(f"Instance IDs of {name} must be whole numbers up to 2**53")
+    return ids
 
 
 def update_hull(previous: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -59,11 +73,12 @@ def decompression_groups(header, required: set[str]) -> tuple[object, list[str]]
     """Select all compressed groups that contain a requested LAS dimension."""
     names = {name.lower() for name in requested_dimensions(header, required).values()}
     groups = {
-        "XY_RETURNS_CHANNEL": {"x", "y", "return_number", "number_of_returns",
-                               "scanner_channel", "scan_direction_flag", "edge_of_flight_line"},
+        "XY_RETURNS_CHANNEL": {"x", "y", "return_number", "number_of_returns", "scanner_channel"},
         "Z": {"z"},
         "CLASSIFICATION": {"classification"},
-        "FLAGS": {"synthetic", "key_point", "withheld", "overlap"},
+        # LAZ 1.4 stores the scan direction and edge-of-flight-line bits in the
+        # flags layer, next to the classification flags.
+        "FLAGS": {"synthetic", "key_point", "withheld", "overlap", "scan_direction_flag", "edge_of_flight_line"},
         "INTENSITY": {"intensity"},
         "SCAN_ANGLE": {"scan_angle"},
         "USER_DATA": {"user_data"},
@@ -83,23 +98,22 @@ def decompression_groups(header, required: set[str]) -> tuple[object, list[str]]
 
 
 class PartitionFiles:
-    def __init__(self, directory: Path, partitions: int, max_open: int = 256):
+    """Append-only partition files with a bounded number of open handles."""
+
+    def __init__(self, directory: Path, max_open: int = 256):
         self.directory = directory
-        self.partitions = partitions
         self.max_open = max_open
         self.files: OrderedDict[int, object] = OrderedDict()
 
-    def write(self, key: int, values: np.ndarray) -> None:
-        if key in self.files:
-            file = self.files[key]
-            self.files.move_to_end(key)
+    def write(self, partition: int, values: np.ndarray) -> None:
+        if partition in self.files:
+            file = self.files[partition]
+            self.files.move_to_end(partition)
         else:
             if len(self.files) >= self.max_open:
                 self.files.popitem(last=False)[1].close()
-            chunk_index, partition_index = divmod(key, self.partitions)
-            path = self.directory / f"{chunk_index + 1:05d}_{partition_index + 1:05d}.bin"
-            file = path.open("ab")
-            self.files[key] = file
+            file = (self.directory / f"{partition:05d}.bin").open("ab")
+            self.files[partition] = file
         file.write(values.astype("<f8", copy=False).tobytes(order="C"))
 
     def close(self) -> None:
@@ -109,58 +123,42 @@ class PartitionFiles:
 
 
 def process(config: dict) -> dict:
+    """One pass: every tree point goes straight to its ID partition file
+    (ID modulo the partition count, numbered from 1)."""
     input_path = Path(config["input"])
     output_dir = Path(config["output_dir"])
     if not input_path.is_file() or output_dir.exists():
         raise ValueError("Input must exist and partition output directory must be new")
     partitions = int(config["partitions"])
     chunk_points = int(config.get("chunk_points", 1_000_000))
-    grid = config["spatial_grid"]
-    grid_x = float(grid["xmin"])
-    grid_y = float(grid["ymin"])
-    grid_size = float(grid["size"])
-    grid_nx = int(grid["nx"])
-    grid_ny = int(grid["ny"])
     if not 1 <= partitions <= 4096 or not 1 <= chunk_points <= 10_000_000:
         raise ValueError("Invalid partition count or point chunk size")
-    if grid_size <= 0 or grid_nx < 1 or grid_ny < 1:
-        raise ValueError("Invalid spatial grid")
     layouts = config["layouts"]
     if not layouts:
         raise ValueError("At least one segmentation layout is required")
-    output_dir.mkdir(parents=True)
-    bucket_root = output_dir / ".spatial_buckets"
-    bucket_root.mkdir()
-    soft_limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-    if soft_limit == resource.RLIM_INFINITY:
-        soft_limit = 65536
-    reserved_handles = min(64, soft_limit // 4)
-    handles_per_layout = max(1, min(1024, (soft_limit - reserved_handles) // len(layouts)))
-    handles = {}
-    for layout in layouts:
-        (output_dir / layout["slug"]).mkdir()
-        bucket_dir = bucket_root / layout["slug"]
-        bucket_dir.mkdir()
-        handles[layout["slug"]] = PartitionFiles(
-            bucket_dir, partitions, max_open=handles_per_layout
-        )
-
-    total_points = 0
-    total_assigned = {}
-    instance_counts: dict[str, dict[float, int]] = {
-        layout["slug"]: {} for layout in layouts
-    }
-    read_seconds = 0.0
-    write_seconds = 0.0
-    hull_seconds = 0.0
-    started = time.monotonic()
     hull_path = Path(config["hull_path"])
     if hull_path.exists():
         raise ValueError("Hull output already exists")
+    output_dir.mkdir(parents=True)
+    soft_limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    if soft_limit == resource.RLIM_INFINITY:
+        soft_limit = 65536
+    handles_per_layout = max(1, min(1024, (soft_limit - min(64, soft_limit // 4)) // len(layouts)))
+    handles = {}
+    for layout in layouts:
+        directory = output_dir / layout["slug"]
+        directory.mkdir()
+        handles[layout["slug"]] = PartitionFiles(directory, max_open=handles_per_layout)
+
+    total_points = 0
+    total_assigned = {layout["slug"]: 0 for layout in layouts}
+    read_seconds = write_seconds = hull_seconds = 0.0
+    started = time.monotonic()
     hull = np.empty((0, 2), dtype=np.float64)
     required = {"X", "Y", "Z"}
     for layout in layouts:
         required.update(layout["columns"])
+    instances = {layout["instance"] for layout in layouts}
     with laspy.open(input_path, laz_backend=laspy.LazBackend.Lazrs) as header_reader:
         header = header_reader.header
         point_format_id = header.point_format.id
@@ -186,47 +184,28 @@ def process(config: dict) -> dict:
                 hull_seconds += time.monotonic() - hull_started
                 fields = {"X": x, "Y": y, "Z": np.asarray(points.z, dtype=np.float64)}
                 for name in required - fields.keys():
-                    fields[name] = np.asarray(points[dimension_names[name]], dtype=np.float64)
-                x_index = np.floor((x - grid_x) / grid_size).astype(np.int32)
-                y_index = np.floor((y - grid_y) / grid_size).astype(np.int32)
-                if np.any((x_index < 0) | (x_index >= grid_nx) |
-                          (y_index < 0) | (y_index >= grid_ny)):
-                    raise ValueError("Point lies outside the configured spatial grid")
-                spatial_index = y_index * grid_nx + x_index
+                    native = points[dimension_names[name]]
+                    fields[name] = (exact_instance_ids(native, name) if name in instances
+                                    else np.asarray(native, dtype=np.float64))
                 for layout in layouts:
-                    instance = layout["instance"]
-                    ids = fields[instance]
+                    ids = fields[layout["instance"]]
                     valid = np.isfinite(ids) & (ids >= 0)
                     non_tree = np.asarray(layout.get("non_tree_ids", [0]), dtype=np.float64)
                     if non_tree.size:
                         valid &= ~np.isin(ids, non_tree)
                     if not np.any(valid):
                         continue
-                    selected_ids = ids[valid]
-                    unique_ids, counts = np.unique(selected_ids, return_counts=True)
-                    totals = instance_counts[layout["slug"]]
-                    for instance_id, count in zip(unique_ids, counts):
-                        key = float(instance_id)
-                        totals[key] = totals.get(key, 0) + int(count)
-                    if sum(map(len, instance_counts.values())) > MAX_TRACKED_INSTANCE_IDS:
-                        raise ValueError(
-                            "More than 1,000,000 distinct instance IDs; "
-                            "the bounded scan cannot retain exact preflight counts"
-                        )
-                    partition_ids = (np.mod(np.abs(selected_ids), partitions).astype(np.int32) + 1)
-                    keys = spatial_index[valid].astype(np.int64) * partitions + partition_ids - 1
-                    order = np.argsort(keys, kind="stable")
-                    ordered_keys = keys[order]
-                    selected_rows = np.flatnonzero(valid)[order]
-                    values = np.column_stack(
-                        tuple(fields[name][selected_rows] for name in layout["columns"])
-                    )
-                    boundaries = np.r_[0, np.flatnonzero(np.diff(ordered_keys)) + 1, len(ordered_keys)]
+                    rows = np.flatnonzero(valid)
+                    partition_ids = np.mod(ids[rows], partitions).astype(np.int32) + 1
+                    order = np.argsort(partition_ids, kind="stable")
+                    rows = rows[order]
+                    ordered = partition_ids[order]
+                    values = np.column_stack(tuple(fields[name][rows] for name in layout["columns"]))
+                    boundaries = np.r_[0, np.flatnonzero(np.diff(ordered)) + 1, len(ordered)]
                     writer = handles[layout["slug"]]
                     for start, end in zip(boundaries[:-1], boundaries[1:]):
-                        writer.write(int(ordered_keys[start]), values[start:end])
-                    slug = layout["slug"]
-                    total_assigned[slug] = total_assigned.get(slug, 0) + len(selected_ids)
+                        writer.write(int(ordered[start]), values[start:end])
+                    total_assigned[layout["slug"]] += len(rows)
                 total_points += len(points)
                 write_seconds += time.monotonic() - write_started
                 print(f"inventory_scan={total_points}/{header.point_count}", flush=True)
@@ -239,42 +218,12 @@ def process(config: dict) -> dict:
             writer.close()
 
     hull.astype("<f8", copy=False).tofile(hull_path)
-    bucket_bytes = 0
-    for layout in layouts:
-        slug = layout["slug"]
-        bucket_dir = bucket_root / slug
-        buckets: dict[int, list[tuple[int, Path]]] = {}
-        for path in bucket_dir.glob("*.bin"):
-            chunk_text, partition_text = path.stem.split("_")
-            buckets.setdefault(int(partition_text), []).append((int(chunk_text), path))
-            bucket_bytes += path.stat().st_size
-        for partition, ordered_paths in buckets.items():
-            destination = output_dir / slug / f"{partition:05d}.bin"
-            with destination.open("wb") as output:
-                for _, path in sorted(ordered_paths):
-                    with path.open("rb") as source:
-                        shutil.copyfileobj(source, output, length=8 * 1024 * 1024)
-                    path.unlink()
-    shutil.rmtree(bucket_root)
-
-    largest_instances = {}
-    for slug, totals in instance_counts.items():
-        if totals:
-            instance_id, count = max(totals.items(), key=lambda item: item[1])
-            largest_instances[slug] = {"instance_id": instance_id, "points": count}
-    (output_dir / "partition_summary.json").write_text(json.dumps({
-        "largest_instances": largest_instances,
-        "instance_counts": {slug: len(totals) for slug, totals in instance_counts.items()},
-    }, indent=2) + "\n")
-
     return {
         "input": str(input_path), "input_points": total_points,
         "source_point_reads": 1,
         "selector": "python_sequential_selective" if selective else "python_sequential_all",
-        "assigned_points": total_assigned, "xy_spool_bytes": 0,
-        "largest_instances": largest_instances,
+        "assigned_points": total_assigned,
         "hull_vertex_count": len(hull),
-        "spatial_bucket_bytes": bucket_bytes,
         "loaded_dimensions": loaded, "dropped_dimensions": dropped,
         "decompressed_groups": selected_groups if selective else ["ALL"],
         "input_read_seconds": read_seconds,

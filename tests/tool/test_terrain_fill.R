@@ -90,9 +90,9 @@ run_case <- function(label, mode, path, flags = character(), failure = NULL) {
 }
 
 read_rows <- function(path) utils::read.csv(file.path(path, "inventory.csv"))
-for (reader in c("copc-owned", "sequential", "spatial", "csp")) {
+for (reader in c("copc-owned", "sequential", "csp")) {
   baseline <- run_case(paste0(reader, "-original"), reader, original)
-  strict <- run_case(paste0(reader, "-strict-original"), reader, original, c("--dtm-fill-radius", "0"))
+  strict <- run_case(paste0(reader, "-strict-original"), reader, original, c("--dtm-fill-max-distance", "0"))
   tables <- c("inventory.csv", "inventory.parquet", "stand_summary.csv")
   stopifnot(identical(hash(file.path(baseline, tables)), hash(file.path(strict, tables))))
   patched <- run_case(paste0(reader, "-filled"), reader, holed)
@@ -103,7 +103,7 @@ for (reader in c("copc-owned", "sequential", "spatial", "csp")) {
   stopifnot(identical(before[keep, ], after[unchanged, ]))
   cat(sprintf("%s: no-hole parity, one used fill, untouched tree rows and published DTMs checked\n", reader))
 }
-run_case("strict-holed", "copc-owned", holed, c("--dtm-fill-radius", "0"),
+run_case("strict-holed", "copc-owned", holed, c("--dtm-fill-max-distance", "0"),
          "DTM has missing or non-finite cells under inventoried points")
 run_case("too-wide", "sequential", large_hole, failure = "extends more than 5 m")
 unlink(work, recursive = TRUE)

@@ -1,85 +1,6 @@
 inventory_schema_version <- "1.0.0"
 
-# LAS WKT and GeoTIFF may carry WGS 84 geocentric without the top-level EPSG ID.
-is_inventory_standin <- function(crs) {
-  isTRUE(crs$epsg == 4978L) ||
-    (!is.na(crs) && identical(crs$proj4string, sf::st_crs(4978)$proj4string))
-}
-
-local_inventory_crs <- function(crs) is.na(crs) || is_inventory_standin(crs)
-
-same_local_inventory_crs <- function(source_crs, raster_crs) {
-  (is.na(source_crs) && is.na(raster_crs)) ||
-    (is_inventory_standin(source_crs) && is_inventory_standin(raster_crs))
-}
-
-near_geocentric_origin <- function(bounds) {
-  xyz <- unlist(bounds[c("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")], use.names = FALSE)
-  if (length(xyz) != 6L || any(!is.finite(xyz))) return(FALSE)
-  farthest <- apply(matrix(abs(xyz), nrow = 2L), 2L, max)
-  sum(farthest^2) < 6000000^2
-}
-
-validate_inventory_crs <- function(crs, bounds) {
-  if (is.na(crs)) {
-    xy_spans <- c(bounds$xmax - bounds$xmin, bounds$ymax - bounds$ymin)
-    if (max(xy_spans) < 1) {
-      abort("Point cloud has no CRS and spans less than one unit in both X and Y; supply a verified projected metre CRS")
-    }
-    if (max(abs(c(bounds$zmin, bounds$zmax))) > 10000 || bounds$zmax - bounds$zmin > 10000) {
-      abort("Point cloud has no CRS and elevations or elevation range exceed 10,000 units; supply a verified projected metre CRS")
-    }
-    centre <- c(mean(c(bounds$xmin, bounds$xmax)), mean(c(bounds$ymin, bounds$ymax)),
-                mean(c(bounds$zmin, bounds$zmax)))
-    radius <- sqrt(sum(centre^2))
-    # A UTM northing can sit inside the ECEF radius band. The elevation
-    # check above catches ECEF away from the equator. Near the equator,
-    # prefer a plausible UTM frame when the coordinates are ambiguous.
-    utm_like <- centre[[1L]] >= 0 && centre[[1L]] <= 1000000 && centre[[2L]] >= 0
-    if (!utm_like && radius >= 6350000 && radius <= 6400000) {
-      abort("Point cloud has no CRS and its coordinates resemble geocentric (ECEF) coordinates; supply a verified projected metre CRS")
-    }
-    return(invisible(crs))
-  }
-  if (is_inventory_standin(crs) && near_geocentric_origin(bounds)) return(invisible(crs))
-  if (is_inventory_standin(crs) || is_geocentric_wkt(crs$wkt)) {
-    abort("Point cloud has a geocentric CRS; only local EPSG:4978 stand-ins are supported")
-  }
-  if (isTRUE(sf::st_is_longlat(crs)) ||
-      !tolower(crs$units_gdal %||% "") %in% c("metre", "meter", "metres", "meters")) {
-    abort("Point cloud CRS must be projected with metre units")
-  }
-  invisible(crs)
-}
-
-inventory_crs_label <- function(crs) {
-  if (is.na(crs)) return("local (assumed metres)")
-  if (is_inventory_standin(crs)) return("local (EPSG:4978 stand-in)")
-  if (is.na(crs$epsg)) crs$wkt else sprintf("EPSG:%d", crs$epsg)
-}
-
 `%||%` <- function(left, right) if (is.null(left) || is.na(left)) right else left
-
-with_geographic_coordinates <- function(inventory, crs) {
-  result <- data.table::copy(inventory)
-  if (!all(c("x", "y", "z") %in% names(result))) abort("Inventory lacks source x, y, or z coordinates")
-  if (any(!is.finite(result$x) | !is.finite(result$y) | !is.finite(result$z))) {
-    abort("Inventory contains non-finite source coordinates")
-  }
-  if (local_inventory_crs(crs)) {
-    result[, `:=`(longitude = NA_real_, latitude = NA_real_)]
-    return(result)
-  }
-  geo <- sf::st_as_sf(as.data.frame(result), coords = c("x", "y"), crs = crs)
-  transformed <- sf::st_transform(geo, 4326)
-  coordinates <- sf::st_coordinates(transformed)
-  result[, `:=`(longitude = coordinates[, 1L], latitude = coordinates[, 2L])]
-  if (any(!is.finite(result$longitude) | !is.finite(result$latitude) |
-          abs(result$longitude) > 180 | abs(result$latitude) > 90)) {
-    abort("Inventory WGS84 coordinate transformation produced invalid positions")
-  }
-  result
-}
 
 # DetailView's own lookup.csv (3dTrees-earth/3dTrees_DetailView src/lookup.csv,
 # identical in v1.0.0 to v1.1.1 and upstream JulFrey/DetailView), copied
@@ -119,14 +40,19 @@ read_species_names <- function(path, taxonomy_default, model_default) {
 # One species list per segmentation: DetailView's (default), a supplied file,
 # or none.
 species_lookup <- function(specs) {
+  loaded <- list()
   tables <- lapply(specs, function(spec) {
     names_source <- if (is.null(spec[["names_list"]])) "detailview" else spec[["names_list"]]
     if (is.null(spec$species) || identical(names_source, "none")) return(NULL)
-    table <- if (identical(names_source, "detailview")) {
-      read_species_names(detailview_species_lookup_path, "DetailView lookup.csv (33 classes)", "DetailView")
-    } else {
-      read_species_names(names_source, basename(names_source), NA_character_)
+    # Each distinct list is read once, however many segmentations use it.
+    if (is.null(loaded[[names_source]])) {
+      loaded[[names_source]] <<- if (identical(names_source, "detailview")) {
+        read_species_names(detailview_species_lookup_path, "DetailView lookup.csv (33 classes)", "DetailView")
+      } else {
+        read_species_names(names_source, basename(names_source), NA_character_)
+      }
     }
+    table <- data.table::copy(loaded[[names_source]])
     table[, segmentation_source := if (is.null(spec$source)) sub("^PredInstance_", "", spec$instance) else spec$source]
   })
   lookup <- data.table::rbindlist(tables, use.names = TRUE)
@@ -146,7 +72,7 @@ output_field_units <- function(fields) {
                             "mean_dbh_m", "median_dbh_m",
                             "dbh_p05_m", "dbh_p25_m", "dbh_p75_m", "dbh_p95_m", "mean_height_m",
                             "median_height_m", "height_p05_m", "height_p25_m", "height_p75_m",
-                            "height_p95_m"))] <- "m"
+                            "height_p95_m", "seed_x", "seed_y", "seed_height_m"))] <- "m"
   units[intersect(fields, c("area_m2", "convex_hull_area_m2"))] <- "m2"
   units[intersect(fields, "basal_area_m2_per_ha")] <- "m2/ha"
   units[intersect(fields, c("longitude", "latitude"))] <- "degree"
@@ -162,6 +88,9 @@ evidence_columns <- c("dbh_fits", "dbh_slices", "crown_hull")
 # reads only for an opened tree. stand_summary.csv holds one row per
 # segmentation and the CRS of every coordinate.
 write_outputs <- function(inventories, area, stage_dir, config, crs) {
+  # The stand summary reads the measured tables: they still carry the source
+  # and dimension of a segmentation without trees, which the joins below drop.
+  summary <- data.table::rbindlist(lapply(inventories, stand_summary_for_inventory, area = area), fill = TRUE)
   lookup <- species_lookup(config$segmentation_specs)
   inventories <- lapply(inventories, function(inventory) {
     attach_species_metadata(with_geographic_coordinates(inventory, crs), lookup)
@@ -177,7 +106,6 @@ write_outputs <- function(inventories, area, stage_dir, config, crs) {
   seeded <- intersect(c("seed_x", "seed_y", "seed_height_m"), names(inventory))
   if (length(seeded)) data.table::setcolorder(inventory, seeded, after = "z")
   sorted_by <- sort_by_instance(inventory)
-  summary <- data.table::rbindlist(lapply(inventories, stand_summary_for_inventory, area = area), fill = TRUE)
   sort_by_instance(summary)
   summary[, crs := inventory_crs_label(crs)]
   write_csv_table(inventory, file.path(stage_dir, "inventory.csv"))
@@ -284,19 +212,29 @@ validate_inventory_manifest <- function(manifest, stage_dir, expected_dimensions
 }
 
 write_inventory_manifest <- function(exports, config, crs, dtm, stage_dir) {
-  specs <- lapply(exports$inventories, function(inventory) {
+  # One entry per requested segmentation (plus the generated CSP one), so a
+  # missing or overwritten inventory fails validation instead of shrinking it.
+  slugs <- names(inventory_layouts(config$segmentation_specs))
+  if (!setequal(slugs, names(exports$inventories))) abort("Exported inventories do not match the requested segmentations")
+  summary <- exports$tables$stand_summary
+  for (index in seq_along(slugs)) {
+    spec <- config$segmentation_specs[[index]]
+    rows <- exports$inventories[[slugs[[index]]]]
+    summary_row <- which(summary$instance_dimension == spec$instance)
+    if ((nrow(rows) && !all(rows$instance_dimension == spec$instance)) || length(summary_row) != 1L ||
+        summary$tree_count[[summary_row]] != nrow(rows)) {
+      abort(sprintf("Exported inventory or stand summary does not match segmentation %s", spec$instance))
+    }
+  }
+  specs <- Map(function(spec, slug) {
     list(
-      technical_name = unique(inventory$instance_dimension),
-      display_name = unique(inventory$segmentation_source),
-      potree_instance_dimension = unique(inventory$instance_dimension),
-      potree_species_dimension = {
-        matching <- Filter(function(spec) identical(spec$instance, unique(inventory$instance_dimension)),
-                           config$segmentation_specs)
-        if (length(matching)) matching[[1L]]$species else NULL
-      },
-      fields = output_field_units(names(inventory))
+      technical_name = spec$instance,
+      display_name = spec$source,
+      potree_instance_dimension = spec$instance,
+      potree_species_dimension = spec$species,
+      fields = output_field_units(names(exports$inventories[[slug]]))
     )
-  })
+  }, config$segmentation_specs, slugs)
   raster <- terra::rast(file.path(stage_dir, "dtm_full.tif"), guessCRS = FALSE)
   terrain <- inventory_terrain_metadata(config, dtm)
   manifest <- list(
@@ -319,8 +257,7 @@ write_inventory_manifest <- function(exports, config, crs, dtm, stage_dir) {
                          function(key) list(key = key, format = tools::file_ext(key))))
   )
   if (local_inventory_crs(crs)) manifest$coordinate_reference$source_frame <- "local"
-  expected_dimensions <- vapply(exports$inventories, function(inventory) unique(inventory$instance_dimension), character(1))
-  validate_inventory_manifest(manifest, stage_dir, expected_dimensions)
+  validate_inventory_manifest(manifest, stage_dir, vapply(config$segmentation_specs, `[[`, character(1), "instance"))
   if (isTRUE(config$debug_outputs)) {
     jsonlite::write_json(manifest, file.path(stage_dir, "manifest.json"), auto_unbox = TRUE,
                          pretty = TRUE, digits = NA, na = "null", null = "null")
